@@ -629,7 +629,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-11-27 b174</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-11-29 b175</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -783,9 +783,12 @@ let justSavedLocally = false;
    A failed read used to seed the row with an empty DB, which could overwrite
    a live workspace after nothing worse than a dropped connection. */
 let dbLoaded = false;
+/* The revision of the workspace this window is holding. Every save must name
+   it, so a window that has fallen behind cannot write over newer work. */
+let dbRev = 0;
 
 async function loadDB(){
-  const {data, error} = await sb.from('app_data').select('data').eq('id', APP_DATA_ROW_ID).maybeSingle();
+  const {data, error} = await sb.from('app_data').select('data, rev').eq('id', APP_DATA_ROW_ID).maybeSingle();
 
   if(error){
     // We do NOT know what is in the row, so we must not write to it.
@@ -800,6 +803,7 @@ async function loadDB(){
   if(data && data.data && Object.keys(data.data).length){
     DB = {...DEFAULT_DB(), ...data.data};
     lastSavedJson = JSON.stringify(DB);
+    dbRev = Number(data.rev) || 0;
     dbLoaded = true;
   } else {
     // the read succeeded and the workspace really is empty — safe to seed
@@ -844,6 +848,64 @@ function hideLoadFailure(){
 }
 
 let saveTimer = null;
+/* =========================================================================
+   NOT SAVED IS NOT ALLOWED TO BE QUIET
+
+   A sale was once entered, invoiced and printed, and never reached the
+   server. Printing is local, so everything on screen looked right. The only
+   sign was four small grey words in the sidebar that nobody looks at while a
+   customer is standing there.
+
+   So a change that has not reached the server now: keeps trying by itself,
+   says so across the top of the screen in red until it lands, and stops the
+   window being closed while it is the only copy that exists.
+   ========================================================================= */
+let lastSaveError = '';    // why the last attempt did not land
+let unsavedSince = null;   // when the oldest un-saved change was made
+let saveRetry = null;      // the pending automatic retry
+let saveTries = 0;
+
+function markSaved(){
+  unsavedSince = null; saveTries = 0;
+  clearTimeout(saveRetry); saveRetry = null;
+  const el = document.getElementById('unsavedBanner');
+  if(el) el.style.display = 'none';
+}
+function markUnsaved(why){
+  if(!unsavedSince) unsavedSince = Date.now();
+  let el = document.getElementById('unsavedBanner');
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'unsavedBanner';
+    el.style.cssText = 'position:sticky;top:0;z-index:1000;background:#B23A24;color:#fff;'
+      + 'padding:12px 16px;font-size:13.5px;line-height:1.5;box-shadow:0 2px 10px rgba(0,0,0,.25)';
+    const main = document.getElementById('main');
+    if(main && main.parentNode) main.parentNode.insertBefore(el, main);
+    else document.body.insertBefore(el, document.body.firstChild);
+  }
+  const mins = Math.floor((Date.now() - unsavedSince) / 60000);
+  el.innerHTML = '<strong>Not saved — this work only exists in this window.</strong><br>'
+    + 'Do not close this tab or open the app anywhere else until it saves. Trying again automatically'
+    + (mins >= 1 ? ' — unsaved for ' + mins + ' minute' + (mins===1?'':'s') : '') + '. '
+    + '<a href="#" style="color:#fff;text-decoration:underline" onclick="saveDB();return false;">Try now</a>'
+    + '<div style="opacity:.85;font-size:12px;margin-top:4px">' + escapeHtml(why||'') + '</div>';
+  el.style.display = '';
+}
+/* The browser only honours this if the person has interacted with the page,
+   which by definition they have if there is anything to save. */
+window.addEventListener('beforeunload', function(e){
+  if(!unsavedSince) return;
+  e.preventDefault(); e.returnValue = '';
+  return '';
+});
+/* A failed save is usually a dropped connection, so the moment the machine is
+   back, or the window is looked at again, try it rather than waiting. */
+window.addEventListener('online', function(){ if(unsavedSince) saveDB(); });
+document.addEventListener('visibilitychange', function(){
+  if(!document.hidden && unsavedSince) saveDB();
+});
+setInterval(function(){ if(unsavedSince) markUnsaved(lastSaveError||''); }, 60000);
+
 function saveDB(){
   if(!dbLoaded){
     // refuse to write a workspace we have never managed to read
@@ -851,6 +913,7 @@ function saveDB(){
     showLoadFailure('A change was not saved because the workspace has not loaded.');
     return;
   }
+  markUnsaved(lastSaveError);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
     try{
@@ -872,13 +935,58 @@ function saveDB(){
         return;
       }
       justSavedLocally = true;
-      const {error} = await sb.from('app_data').update({data: DB, updated_at: new Date().toISOString()}).eq('id', APP_DATA_ROW_ID);
+      /* Name the revision being replaced. If this window has been asleep while
+         someone else saved, dbRev is behind, no row matches, and the write
+         does nothing instead of flattening their work. */
+      const {data: rows, error} = await sb.from('app_data')
+        .update({data: DB, rev: dbRev + 1, updated_at: new Date().toISOString()})
+        .eq('id', APP_DATA_ROW_ID).eq('rev', dbRev).select('rev');
       if(error) throw error;
+      if(!rows || !rows.length){ justSavedLocally = false; return handleSaveConflict(); }
+      dbRev = rows[0].rev;
       lastSavedJson = json;
+      lastSaveError = '';
+      markSaved();
       setSyncStatus('Saved just now');
     }
-    catch(e){ console.error('save failed', e); setSyncStatus('Save failed — check connection'); }
+    catch(e){
+      console.error('save failed', e);
+      lastSaveError = (e && e.message) ? e.message : 'Could not reach the server.';
+      setSyncStatus('Save failed — retrying');
+      markUnsaved(lastSaveError);
+      /* Back off, but never give up: 2s, 4s, 8s … to a minute. */
+      saveTries++;
+      const wait = Math.min(60000, 2000 * Math.pow(2, Math.min(saveTries, 5)));
+      clearTimeout(saveRetry);
+      saveRetry = setTimeout(saveDB, wait);
+    }
   }, 150);
+}
+
+/* Someone else saved while this window was behind. Nothing is written and
+   nothing is thrown away: the person is told, and chooses. */
+function handleSaveConflict(){
+  lastSaveError = 'Someone else has saved since this window last caught up.';
+  setSyncStatus('Not saved — someone else changed it');
+  markUnsaved(lastSaveError);
+  const el = document.getElementById('unsavedBanner');
+  if(el) el.innerHTML = '<strong>Not saved — someone else has changed the workspace.</strong><br>'
+    + 'Your work here has not been written, and theirs has not been touched. Pick one:<br>'
+    + '<a href="#" style="color:#fff;text-decoration:underline" '
+    + 'onclick="conflictKeepMine();return false;">Keep what is in this window</a> &nbsp;·&nbsp; '
+    + '<a href="#" style="color:#fff;text-decoration:underline" '
+    + 'onclick="conflictTakeTheirs();return false;">Throw mine away and load theirs</a>';
+}
+async function conflictKeepMine(){
+  if(!confirm('This writes what is in this window over the other changes. Carry on?')) return;
+  const {data} = await sb.from('app_data').select('rev').eq('id', APP_DATA_ROW_ID).maybeSingle();
+  dbRev = (data && data.rev) || 0;
+  saveDB();
+}
+async function conflictTakeTheirs(){
+  if(!confirm('This throws away the unsaved work in this window. Carry on?')) return;
+  markSaved();
+  await loadDB();
 }
 
 function setSyncStatus(text){
@@ -895,6 +1003,7 @@ function subscribeToChanges(){
     .on('postgres_changes', {event:'UPDATE', schema:'public', table:'app_data', filter:`id=eq.${APP_DATA_ROW_ID}`}, payload=>{
       const incoming = payload.new && payload.new.data;
       if(!incoming) return;
+      if(payload.new.rev != null) dbRev = Number(payload.new.rev) || 0;
       const json = JSON.stringify(incoming);
       if(json === lastSavedJson) return; // our own change echoing back
       if(justSavedLocally){ justSavedLocally = false; lastSavedJson = json; return; }
@@ -909,18 +1018,35 @@ async function pollForUpdates(manual){
   // manual "Refresh now" fallback — pulls the latest copy on demand
   if(manual) setSyncStatus('Checking…');
   if(!dbLoaded){ await loadDB(); return; }   // still never loaded — retry the read properly
-  const {data, error} = await sb.from('app_data').select('data').eq('id', APP_DATA_ROW_ID).single();
+  const {data, error} = await sb.from('app_data').select('data, rev').eq('id', APP_DATA_ROW_ID).single();
   if(error){ setSyncStatus('Offline — will retry'); return; }
+  if(data.rev != null && !unsavedSince) dbRev = Number(data.rev) || 0;
   const json = JSON.stringify(data.data);
   if(json !== lastSavedJson) applyRemoteUpdate(data.data, json);
   setSyncStatus('Synced ' + new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}));
 }
+let deferredRemote = null;   // an update held back while someone was mid-form
 function applyRemoteUpdate(incoming, json){
+  /* Work that has not reached the server exists nowhere else. A teammate's
+     update must never be allowed to land on top of it. */
+  if(unsavedSince){ handleSaveConflict(); return; }
   // Don't yank the screen from under someone mid-typing or mid-form.
   const active = document.activeElement;
   const isTyping = active && (active.tagName==='INPUT' || active.tagName==='TEXTAREA' || active.tagName==='SELECT');
   const modalOpen = document.getElementById('overlay').classList.contains('open');
-  if(isTyping || modalOpen) return;
+  /* Holding it back used to mean dropping it, which left this window quietly
+     out of date for as long as the form stayed open. Keep it and apply it the
+     moment the screen is free. */
+  if(isTyping || modalOpen){
+    deferredRemote = {incoming:incoming, json:json};
+    clearTimeout(applyRemoteUpdate._t);
+    applyRemoteUpdate._t = setTimeout(function(){
+      const d = deferredRemote; deferredRemote = null;
+      if(d) applyRemoteUpdate(d.incoming, d.json);
+    }, 3000);
+    return;
+  }
+  deferredRemote = null;
 
   DB = {...DEFAULT_DB(), ...incoming};
   lastSavedJson = json;
