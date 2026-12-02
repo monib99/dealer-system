@@ -629,7 +629,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-11-29 b175</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-02 b176</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -830,11 +830,8 @@ function showLoadFailure(detail){
   if(!el){
     el = document.createElement('div');
     el.id = 'loadFailBanner';
-    el.style.cssText = 'position:sticky;top:0;z-index:999;background:#B23A24;color:#fff;padding:12px 16px;'
-      + 'font-size:13.5px;line-height:1.5;box-shadow:0 2px 10px rgba(0,0,0,.25)';
-    const main = document.getElementById('main');
-    if(main && main.parentNode) main.parentNode.insertBefore(el, main);
-    else document.body.insertBefore(el, document.body.firstChild);
+    el.style.cssText = BANNER_CSS;
+    document.body.appendChild(el);
   }
   el.innerHTML = '<strong>Your data has not loaded \u2014 this screen is empty, not your workspace.</strong><br>'
     + 'Saving is switched off so nothing can be overwritten. Do not add anything until this clears. '
@@ -860,7 +857,15 @@ let saveTimer = null;
    says so across the top of the screen in red until it lands, and stops the
    window being closed while it is the only copy that exists.
    ========================================================================= */
+/* Fixed to the viewport, never in the page flow. Sitting next to #main made
+   it a flex item, which stretched it into a full-height red column over the
+   whole screen. It takes its own height here and nothing else. */
+const BANNER_CSS = 'position:fixed;top:0;left:0;right:0;z-index:4000;background:#B23A24;'
+  + 'color:#fff;padding:12px 16px;font-size:13.5px;line-height:1.45;max-height:40vh;'
+  + 'overflow:auto;box-shadow:0 2px 10px rgba(0,0,0,.35)';
 let lastSaveError = '';    // why the last attempt did not land
+let conflictTries = 0;     // guards against a conflict loop
+let deferredRemote = null; // a teammate's update held back while someone is mid-form
 let unsavedSince = null;   // when the oldest un-saved change was made
 let saveRetry = null;      // the pending automatic retry
 let saveTries = 0;
@@ -877,11 +882,8 @@ function markUnsaved(why){
   if(!el){
     el = document.createElement('div');
     el.id = 'unsavedBanner';
-    el.style.cssText = 'position:sticky;top:0;z-index:1000;background:#B23A24;color:#fff;'
-      + 'padding:12px 16px;font-size:13.5px;line-height:1.5;box-shadow:0 2px 10px rgba(0,0,0,.25)';
-    const main = document.getElementById('main');
-    if(main && main.parentNode) main.parentNode.insertBefore(el, main);
-    else document.body.insertBefore(el, document.body.firstChild);
+    el.style.cssText = BANNER_CSS;
+    document.body.appendChild(el);
   }
   const mins = Math.floor((Date.now() - unsavedSince) / 60000);
   el.innerHTML = '<strong>Not saved — this work only exists in this window.</strong><br>'
@@ -943,6 +945,7 @@ function saveDB(){
         .eq('id', APP_DATA_ROW_ID).eq('rev', dbRev).select('rev');
       if(error) throw error;
       if(!rows || !rows.length){ justSavedLocally = false; return handleSaveConflict(); }
+      conflictTries = 0;
       dbRev = rows[0].rev;
       lastSavedJson = json;
       lastSaveError = '';
@@ -964,8 +967,32 @@ function saveDB(){
 }
 
 /* Someone else saved while this window was behind. Nothing is written and
-   nothing is thrown away: the person is told, and chooses. */
-function handleSaveConflict(){
+   nothing is thrown away. But most of the time there is nothing to decide:
+   the revision has moved without the content changing, or this window has
+   nothing outstanding of its own. Only a real clash of work reaches the
+   person, because a question asked needlessly is one they learn to click
+   through without reading. */
+async function handleSaveConflict(){
+  const {data, error} = await sb.from('app_data')
+    .select('data, rev').eq('id', APP_DATA_ROW_ID).maybeSingle();
+  if(!error && data && conflictTries < 3){
+    const serverJson = JSON.stringify(data.data);
+    dbRev = Number(data.rev) || 0;
+    if(serverJson === lastSavedJson){
+      // the revision moved but the workspace did not - nothing to lose
+      conflictTries++; saveDB(); return;
+    }
+    if(JSON.stringify(DB) === serverJson){
+      // their copy and ours already agree - we were only behind on the number
+      conflictTries = 0; lastSavedJson = serverJson; markSaved();
+      setSyncStatus('Up to date'); return;
+    }
+    if(JSON.stringify(DB) === lastSavedJson){
+      // nothing of our own is outstanding, so theirs is simply the newer copy
+      conflictTries = 0; markSaved(); applyRemoteUpdate(data.data, serverJson); return;
+    }
+  }
+  conflictTries = 0;
   lastSaveError = 'Someone else has saved since this window last caught up.';
   setSyncStatus('Not saved — someone else changed it');
   markUnsaved(lastSaveError);
@@ -1025,7 +1052,6 @@ async function pollForUpdates(manual){
   if(json !== lastSavedJson) applyRemoteUpdate(data.data, json);
   setSyncStatus('Synced ' + new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}));
 }
-let deferredRemote = null;   // an update held back while someone was mid-form
 function applyRemoteUpdate(incoming, json){
   /* Work that has not reached the server exists nowhere else. A teammate's
      update must never be allowed to land on top of it. */
