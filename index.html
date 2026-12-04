@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-04 b177</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-04 b178</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -8873,7 +8873,7 @@ function renderTeamOverview(){
   <div class="card" style="padding:0;">
     ${DB.payroll.length===0?'<div class="empty">No payroll records yet.</div>':`
     <table><thead><tr><th>Employee</th><th>Period</th><th>Days</th><th>Day rate</th><th>Salary</th><th>Commission</th><th>Money back</th><th>Deductions</th><th>Due</th><th>Paid</th><th>Still owed</th><th></th></tr></thead><tbody>
-    ${DB.payroll.slice().sort((a,b)=>String(b.period||'').localeCompare(String(a.period||''))).map(p=>{
+    ${payRowsShown().map(p=>{
       const balance = payBalance(p);
       return `<tr><td>${escapeHtml(p.employee||'')}</td><td>${p.period||''}</td>
       <td>${payIsSalary(p)?'<span class="small-muted">salary</span>':(p.daysWorked||0)}</td>
@@ -8883,12 +8883,15 @@ function renderTeamOverview(){
       <td>${payDeductions(p) ? fmtMoney(payDeductions(p)) : '—'}</td>
       <td><b>${fmtMoney(payDue(p))}</b></td>
       <td>${fmtMoney(payPaid(p))}</td>
-      <td style="font-weight:700;color:${balance>0.004?'var(--red)':'var(--green)'}">${balance>0.004?fmtMoney(balance):'settled'}</td>
-      <td style="white-space:nowrap">${isSuperAdmin()?`<button class="btn btn-sm btn-ghost"
+      <td style="font-weight:700;color:${balance>0.004?'var(--red)':'var(--green)'}">${balance>0.004?fmtMoney(balance)
+        :(p.paidToInvestorId?`settled<div class="small-muted" style="font-weight:400">left in as capital</div>`:'settled')}</td>
+      <td style="white-space:nowrap">${(balance>0.004 && isSuperAdmin() && (DB.muzaribs||[]).length)?`<button
+        class="btn btn-sm btn-amber" onclick="openPayToInvestor('${p.id}')"
+        title="Leave what he is owed in the business as his capital">&rarr; Investor</button> `:''}${isSuperAdmin()?`<button class="btn btn-sm btn-ghost"
         onclick="openEditPayroll('${p.id}')" title="Change this pay record">Edit</button> `:''}<button
         class="btn btn-sm btn-danger" onclick="deletePayroll('${p.id}')">✕</button></td></tr>`;
     }).join('')}
-    </tbody></table>`}
+    </tbody></table>${payMoreBar()}`}
   </div>` : `
   <div class="section-title"><h2>My pay history</h2></div>
   <div class="card" style="padding:0;">
@@ -9640,9 +9643,16 @@ function openIssuePhoto(vId, issueId){
    work. basis says which; a record written before this existed has no basis and
    is days times rate, as it always was. */
 function payIsSalary(p){ return (p && p.basis) === 'salary'; }
+/* Paid on what he sells rather than for the month or the day. The commission
+   IS the pay, so there is no basic underneath it to add it to. */
+function payIsCommission(p){ return (p && p.basis) === 'commission'; }
 function payGross(p){
+  if(payIsCommission(p)) return 0;
   return payIsSalary(p) ? (Number(p.salary)||0)
                         : (Number(p.daysWorked)||0) * (Number(p.dayRate)||0);
+}
+function payBasisLabel(p){
+  return payIsCommission(p) ? 'commission' : (payIsSalary(p) ? 'salary' : 'day rate');
 }
 /* How this person is normally paid. The team record decides it once he has been
    paid that way; until then these three are on a salary, as he asked. */
@@ -9656,7 +9666,13 @@ function paySalaryFor(name){
   const m = (DB.team||[]).find(function(x){ return sameName(x.name, name); });
   return Number(m && m.salary) || 0;
 }
-function payCommission(p){ return (Number(p.carsSold)||0) * (Number(p.commissionRate)||0); }
+function payCommission(p){
+  /* A figure agreed outright wins over cars x rate, so a month settled on a
+     round number does not have to be reverse-engineered into a rate. */
+  const flat = Number(p.commissionFlat)||0;
+  if(flat > 0) return flat;
+  return (Number(p.carsSold)||0) * (Number(p.commissionRate)||0);
+}
 function payReimburse(p){ return Number(p.reimbursement)||0; }
 function payDeductions(p){ return Number(p.deductions)||0; }
 function payDue(p){
@@ -9683,17 +9699,21 @@ function payrollPeople(){
 function payFormCalc(){
   const v = function(id){ return Number((document.getElementById(id)||{value:0}).value)||0; };
   const basis = (document.getElementById('p_basis')||{value:'daily'}).value;
-  const gross = basis==='salary' ? v('p_salary') : v('p_days') * v('p_rate');
-  const comm  = v('p_cars') * v('p_comm');
+  const gross = basis==='commission' ? 0
+              : basis==='salary' ? v('p_salary') : v('p_days') * v('p_rate');
+  const comm  = v('p_commflat') > 0 ? v('p_commflat') : v('p_cars') * v('p_comm');
   const reim  = v('p_reim');
   const due   = Math.round((gross + comm + reim - v('p_ded'))*100)/100;
   const paid  = v('p_cash') + v('p_bank');
   const bal   = Math.round((due - paid)*100)/100;
   const box = document.getElementById('p_sum'); if(!box) return;
   box.innerHTML =
-    `<div class="k"><span class="muted">${basis==='salary' ? 'Salary for the month'
-        : 'Salary \u00b7 ' + v('p_days') + ' days at ' + fmtMoney(v('p_rate'))}</span><b>${fmtMoney(gross)}</b></div>` +
-    (comm ? `<div class="k"><span class="muted">Commission · ${v('p_cars')} car${v('p_cars')===1?'':'s'} at ${fmtMoney(v('p_comm'))}</span><b>${fmtMoney(comm)}</b></div>`:'') +
+    (basis==='commission' ? '' :
+      `<div class="k"><span class="muted">${basis==='salary' ? 'Salary for the month'
+        : 'Salary \u00b7 ' + v('p_days') + ' days at ' + fmtMoney(v('p_rate'))}</span><b>${fmtMoney(gross)}</b></div>`) +
+    (comm ? `<div class="k"><span class="muted">Commission · ${v('p_commflat') > 0
+        ? 'agreed figure'
+        : v('p_cars') + ' car' + (v('p_cars')===1?'':'s') + ' at ' + fmtMoney(v('p_comm'))}</span><b>${fmtMoney(comm)}</b></div>`:'') +
     (reim ? `<div class="k"><span class="muted">Money back for what he spent</span><b>${fmtMoney(reim)}</b></div>`:'') +
     (v('p_ded') ? `<div class="k"><span class="muted">Less deductions / advances</span><b>− ${fmtMoney(v('p_ded'))}</b></div>`:'') +
     `<div class="k" style="border-top:1px solid var(--line);margin-top:5px;padding-top:5px">
@@ -9705,6 +9725,126 @@ function payFormCalc(){
 /* One form for both. With an id it edits that record, which only a Super Admin
    can do: a pay record is what someone was told they would be paid, so changing
    one after the fact has to leave a trail and be nobody else's job. */
+/* =========================================================================
+   WAGES LEFT IN AS INVESTMENT
+
+   Monib and Zack are both on the payroll and both investors. When a month's
+   pay is not drawn, the money does not disappear - it stays in the business as
+   capital of theirs. Until now that meant settling the pay record by hand and
+   typing the capital entry separately, with nothing tying the two together.
+
+   One action does both, and writes each side so neither can be counted twice:
+   the month is marked settled and says where it went, and the investor gets a
+   capital entry naming the month it came from.
+   ========================================================================= */
+function payInvestorFor(name){
+  if(!name) return null;
+  const team = (DB.team||[]).find(function(m){ return sameName(m.name, name); });
+  if(team && team.muzaribId){
+    const byId = muzarib(team.muzaribId);
+    if(byId) return byId;
+  }
+  return (DB.muzaribs||[]).find(function(m){ return sameName(m.name, name); }) || null;
+}
+function openPayToInvestor(id){
+  if(!isSuperAdmin()){ alert('Only a Super Admin can move wages into an investor account.'); return; }
+  const p = (DB.payroll||[]).find(function(x){ return x.id===id; });
+  if(!p) return;
+  const owed = payBalance(p);
+  if(owed <= 0.004){ alert('There is nothing outstanding on this pay record.'); return; }
+  const guess = payInvestorFor(p.employee);
+  const list  = (DB.muzaribs||[]).slice().sort(function(a,b){
+    return String(a.name||'').localeCompare(String(b.name||'')); });
+  if(!list.length){ alert('There are no investors set up yet.'); return; }
+  openModal('<button class="close-x" onclick="closeModal()">\u2715</button>'
+    + '<h3>Leave ' + escapeHtml(p.employee||'') + '\u2019s wages in as investment</h3>'
+    + '<div class="small-muted" style="margin:-4px 0 12px">' + escapeHtml(p.employee||'')
+    + ' \u00b7 ' + escapeHtml(p.period||'') + ' \u00b7 ' + payBasisLabel(p) + '</div>'
+    + '<div class="card" style="box-shadow:none;padding:13px 15px;margin-bottom:12px">'
+    + '<div class="k"><span class="muted">Still owed to him for this month</span><b>'
+    + fmtMoney(owed) + '</b></div>'
+    + '<div class="small-muted" style="margin-top:7px">This is not a payment out. The money stays in the '
+    + 'business as his capital, works in stock like the rest of it, and earns his share on each car. '
+    + 'The month stops showing as owed and says where it went.</div></div>'
+    + '<div class="field"><label>Whose account it goes into</label><select id="pti_mz">'
+    + list.map(function(m){ return '<option value="' + m.id + '"'
+        + ((guess && guess.id===m.id)?' selected':'') + '>' + escapeHtml(m.name||'') + '</option>'; }).join('')
+    + '</select>' + (guess ? '' : '<div class="small-muted" style="margin-top:4px">No investor matches that name, so pick the right one.</div>')
+    + '</div>'
+    + '<div class="field"><label>Date it counts from</label>'
+    + '<input id="pti_date" type="date" value="' + todayISO() + '"/></div>'
+    + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'
+    + '<button class="btn btn-brand" onclick="runPayToInvestor(\'' + p.id + '\')">Move '
+    + fmtMoney(owed) + ' across</button></div>');
+}
+function runPayToInvestor(id){
+  const p = (DB.payroll||[]).find(function(x){ return x.id===id; });
+  if(!p) return;
+  const owed = payBalance(p);
+  if(owed <= 0.004){ closeModal(); return; }
+  const mzId = (document.getElementById('pti_mz')||{value:''}).value;
+  const mz = muzarib(mzId);
+  if(!mz){ alert('Pick an investor.'); return; }
+  const date = (document.getElementById('pti_date')||{value:todayISO()}).value || todayISO();
+  captureUndo({t:'payEdit', id:p.id, before:JSON.parse(JSON.stringify(p))});
+
+  DB.muzaribTx = DB.muzaribTx || [];
+  DB.muzaribTx.push({id: nextId('mztx'), muzaribId: mz.id, type:'capital', date: date,
+    amount: Math.round(owed*100)/100, method:'Wages left in', fromPayrollId: p.id,
+    note: (p.employee||'') + ' \u2014 ' + (p.period||'') + ' ' + payBasisLabel(p)
+          + ' left in the business as capital',
+    addedBy: typeof currentUserName!=='undefined' ? (currentUserName||'') : ''});
+
+  /* Settled on the payroll side, because it is. Leaving it red as well would
+     put the same money on his pay record and in his investor account at once,
+     which is the double count this scheme keeps tripping over. */
+  p.paidToInvestorId = mz.id;
+  p.paidToInvestorAt = date;
+  p.paidToInvestor   = Math.round(owed*100)/100;
+  p.bankPaid = (Number(p.bankPaid)||0) + Math.round(owed*100)/100;
+
+  /* Whoever was picked is remembered against the man, so next month opens on
+     his account without being told again. Names rarely match across the two
+     lists - a Zack on the payroll can be a Zahid among the investors. */
+  const mem = (DB.team||[]).find(function(x){ return sameName(x.name, p.employee); });
+  if(mem) mem.muzaribId = mz.id;
+
+  logChange('payroll', 'Wages left in as investment',
+    {id:p.id, label:(p.employee||'') + ' ' + (p.period||'')},
+    'Owed', fmtMoney(owed), fmtMoney(0), 'Added to ' + (mz.name||'') + '\u2019s capital');
+  saveDB(); closeModal(); render();
+  alert(fmtMoney(owed) + ' moved into ' + (mz.name||'') + '\u2019s account as capital.');
+}
+/* The payroll table is read for the months in hand, not the whole year. Two
+   months show; the rest are a line away. */
+let payShowAll = false;
+const PAY_MONTHS_SHOWN = 2;
+function payAllRows(){
+  return (DB.payroll||[]).slice()
+    .sort(function(a,b){ return String(b.period||'').localeCompare(String(a.period||'')); });
+}
+function payRowsShown(){
+  const rows = payAllRows();
+  if(payShowAll) return rows;
+  const months = [];
+  rows.forEach(function(p){
+    const m = String(p.period||'');
+    if(months.indexOf(m) < 0 && months.length < PAY_MONTHS_SHOWN) months.push(m);
+  });
+  /* A month still owed is never hidden, whenever it is from: money outstanding
+     is the reason anyone opens this table. */
+  return rows.filter(function(p){
+    return months.indexOf(String(p.period||'')) >= 0 || payBalance(p) > 0.004;
+  });
+}
+function payMoreBar(){
+  const all = payAllRows().length, shown = payRowsShown().length;
+  if(all <= shown && !payShowAll) return '';
+  return '<div style="padding:10px 13px;border-top:1px solid var(--line);text-align:center">'
+    + '<a class="link" onclick="payShowAll=' + (payShowAll?'false':'true') + ';render()">'
+    + (payShowAll ? 'Show the last two months only'
+                  : 'Show earlier months (' + (all - shown) + ' more)') + '</a></div>';
+}
 function openAddPayroll(id){
   if(!isManager()) return;
   const p = id ? (DB.payroll||[]).find(function(x){ return x.id===id; }) : null;
@@ -9737,6 +9877,7 @@ function openAddPayroll(id){
       <select id="p_basis" onchange="payBasisSwitch()">
         <option value="salary"${basis==='salary'?' selected':''}>A set salary for the month</option>
         <option value="daily"${basis==='daily'?' selected':''}>Days worked × a day rate</option>
+        <option value="commission"${basis==='commission'?' selected':''}>Commission only — on what he sells</option>
       </select></div>
     <div class="field-row" id="p_salaryRow" style="${basis==='salary'?'':'display:none'}">
       <div class="field"><label>Salary for the month (£)</label>
@@ -9751,6 +9892,10 @@ function openAddPayroll(id){
       <div class="field"><label>Cars sold</label><input id="p_cars" type="number" value="${p?n(p.carsSold):0}" oninput="payFormCalc()"/></div>
       <div class="field"><label>Commission per car (£)</label><input id="p_comm" type="number" value="${p?n(p.commissionRate):0}" oninput="payFormCalc()"/></div>
     </div>
+    <div class="field"><label>Or a commission figure agreed outright (£)</label>
+      <input id="p_commflat" type="number" step="0.01" value="${p?n(p.commissionFlat):''}" oninput="payFormCalc()"/>
+      <div class="small-muted" style="margin-top:4px">Fill this in and it is used instead of cars × rate. Leave it
+        empty to work the commission out per car.</div></div>
     <div class="field"><label>Money back for what he spent (£)</label>
       <input id="p_reim" type="number" value="${p?n(p.reimbursement):0}" oninput="payFormCalc()"/>
       <div class="small-muted" id="p_reim_hint" style="margin-top:4px"></div>
@@ -9855,13 +10000,15 @@ function savePayroll(id){
   const before = old ? JSON.parse(JSON.stringify(old)) : null;
   if(old) captureUndo({t:'payEdit', id:old.id, before:before});
 
-  const basis = (document.getElementById('p_basis')||{value:'daily'}).value === 'salary' ? 'salary' : 'daily';
+  const picked = (document.getElementById('p_basis')||{value:'daily'}).value;
+  const basis = (picked==='salary' || picked==='commission') ? picked : 'daily';
   const rec = {id: old ? old.id : nextId('pay'), employee, userEmail, basis: basis,
     period: document.getElementById('p_period').value,
     salary: basis==='salary' ? num('p_salary') : 0,
     daysWorked: basis==='daily' ? num('p_days') : 0,
     dayRate:    basis==='daily' ? num('p_rate') : 0,
     carsSold: num('p_cars'), commissionRate: num('p_comm'),
+    commissionFlat: num('p_commflat'),
     reimbursement: num('p_reim'), deductions: num('p_ded'),
     cashPaid: num('p_cash'), bankPaid: num('p_bank')};
   if(old){
@@ -13714,7 +13861,8 @@ function personSpendRows(name){
    list and it is picked up everywhere at once. */
 const NAME_ALIASES = [
   ['Monib', ['monib','monibansar','monib ansar','moneeb','moneebullah','moneeb jan',
-             'moneebullah ansar','moneeb ullah','monib ullah','m monib','monib ansari']]
+             'moneebullah ansar','moneeb ullah','monib ullah','m monib','monib ansari',
+             /* how he is spelled on the investor side */ 'moneebullah moneeb','moneeb moneeb']]
 ];
 function nameKey(n){ return String(n||'').trim().toLowerCase().replace(/\s+/g,' '); }
 function canonName(n){
