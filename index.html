@@ -143,6 +143,18 @@
   .tag-purple{ background:#7A4FB01a; color:#7A4FB0; }
 
   .section-title{ display:flex; justify-content:space-between; align-items:center; margin:26px 0 12px; gap:10px; flex-wrap:wrap; }
+  .fold{border:1px solid var(--line);border-radius:10px;margin-bottom:10px;overflow:hidden;background:var(--card)}
+  .fold-bar{display:flex;align-items:center;gap:10px;padding:13px 15px;cursor:pointer;user-select:none}
+  .fold-bar:hover{background:var(--wash)}
+  .fold-arrow{color:var(--muted);font-size:12px;width:11px;flex:none}
+  .fold-title{font-weight:700;font-size:15px}
+  .fold-sum{color:var(--muted);font-size:12.5px;margin-left:auto;white-space:nowrap}
+  .fold-bar > span:last-child:not(.fold-sum){margin-left:10px;display:flex;gap:7px;flex-wrap:wrap}
+  .fold-body{display:none;padding:0 13px 13px}
+  .fold.open .fold-body{display:block}
+  .fold.open .fold-bar{border-bottom:1px solid var(--line)}
+  .fold.open .fold-sum{display:none}
+  .fold-all{text-align:right;margin-bottom:9px;font-size:12.5px}
   .section-title h2{ font-size:20px; margin:0; }
   .toolbar{ display:flex; gap:10px; margin-bottom:14px; flex-wrap:wrap; align-items:center;}
   input, select, textarea{
@@ -629,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-02 b176</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-04 b177</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -3286,6 +3298,7 @@ function renderInner(){
   else if(currentTab==='audit') html = renderAudit();
   main.innerHTML = html;
 
+  if(currentTab==='team') foldTeamSections();
   if(currentTab==='reports') drawReportCharts();
   if(currentTab==='website' && typeof initSectionDrag==='function') initSectionDrag();
 }
@@ -8421,6 +8434,92 @@ function runSpendImport(){
     <div class="modal-actions"><button class="btn btn-brand" onclick="closeModal()">Done</button></div>`);
 }
 
+/* =========================================================================
+   TEAM & PAY, FOLDED
+
+   The page had grown to nine sections stacked end to end - team, what each
+   person is owed, the float, investor cash, every logged spend, attendance,
+   payroll - and finding anything meant scrolling past all of it.
+
+   Rather than rewrite nine blocks, each heading is folded here after the
+   page is built. Every section becomes a bar you tap to open, and any
+   section added later is folded too without anyone remembering to do it.
+   The bar carries the section's own figure, so the closed page is still
+   worth reading: what is owed, what is in the float, how many people.
+   ========================================================================= */
+const teamFolds = {};            // heading -> open, for this visit
+function teamFoldKey(t){ return String(t||'').replace(/\s+/g,' ').trim().toLowerCase(); }
+function teamFoldToggle(key, el){
+  teamFolds[key] = !teamFolds[key];
+  const wrap = el && el.closest ? el.closest('.fold') : null;
+  if(!wrap) return render();
+  wrap.classList.toggle('open', teamFolds[key]);
+  const a = wrap.querySelector('.fold-arrow');
+  if(a) a.textContent = teamFolds[key] ? '\u25be' : '\u25b8';
+}
+function teamFoldAll(open){
+  document.querySelectorAll('#main .fold').forEach(function(w){
+    teamFolds[w.dataset.foldKey] = open;
+    w.classList.toggle('open', open);
+    const a = w.querySelector('.fold-arrow');
+    if(a) a.textContent = open ? '\u25be' : '\u25b8';
+  });
+}
+/* The number worth seeing with the section shut: the strongest total in it. */
+function teamFoldSummary(body){
+  const money = [];
+  body.querySelectorAll('td,div,span,b').forEach(function(n){
+    if(n.children.length) return;
+    const t = (n.textContent||'').trim();
+    if(/^-?\u00a3[\d,]+(\.\d+)?$/.test(t)) money.push({t:t, red:/var\(--red\)|rgb\(/.test(n.getAttribute('style')||'')});
+  });
+  const rows = body.querySelectorAll('tbody tr').length;
+  const red = money.filter(function(m){ return m.red; });
+  if(red.length) return red[red.length-1].t + ' outstanding';
+  if(rows) return rows + (rows===1?' entry':' entries');
+  /* An empty section's own wording is a full sentence aimed at someone
+     reading the section, and chopping it to fit a bar leaves it mid-word.
+     Two plain words say the same thing on a closed bar. */
+  return body.querySelector('.empty') ? 'nothing yet' : '';
+}
+function foldTeamSections(){
+  const main = document.getElementById('main');
+  if(!main) return;
+  const heads = Array.prototype.slice.call(main.querySelectorAll(':scope > .section-title'));
+  if(!heads.length) return;
+  heads.forEach(function(head){
+    const title = (head.querySelector('h2') ? head.querySelector('h2').textContent : head.textContent) || '';
+    const key = teamFoldKey(title);
+    /* Buttons that lived in the heading (Add pay record, Log my spend) move
+       onto the bar, and must not fold the section when pressed. */
+    const tools = head.querySelector('span, div:not(.section-title)');
+    const body = document.createElement('div');
+    body.className = 'fold-body';
+    let n = head.nextSibling;
+    while(n && !(n.nodeType===1 && n.classList && n.classList.contains('section-title'))){
+      const next = n.nextSibling; body.appendChild(n); n = next;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'fold' + (teamFolds[key] ? ' open' : '');
+    wrap.dataset.foldKey = key;
+    const bar = document.createElement('div');
+    bar.className = 'fold-bar';
+    bar.innerHTML = '<span class="fold-arrow">' + (teamFolds[key] ? '\u25be' : '\u25b8') + '</span>'
+      + '<span class="fold-title"></span><span class="fold-sum"></span>';
+    bar.querySelector('.fold-title').textContent = title.trim();
+    bar.querySelector('.fold-sum').textContent = teamFoldSummary(body);
+    bar.onclick = function(){ teamFoldToggle(key, bar); };
+    if(tools){ tools.onclick = function(e){ e.stopPropagation(); }; bar.appendChild(tools); }
+    head.parentNode.insertBefore(wrap, head);
+    wrap.appendChild(bar); wrap.appendChild(body);
+    head.remove();
+  });
+  const all = document.createElement('div');
+  all.className = 'fold-all';
+  all.innerHTML = '<a class="link" onclick="teamFoldAll(true)">Open all</a>'
+    + ' \u00b7 <a class="link" onclick="teamFoldAll(false)">Close all</a>';
+  main.insertBefore(all, main.querySelector('.fold'));
+}
 function renderTeam(){
   return `
   <div class="topbar">
