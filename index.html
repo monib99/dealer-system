@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-05 b179</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-05 b180</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -877,13 +877,14 @@ const BANNER_CSS = 'position:fixed;top:0;left:0;right:0;z-index:4000;background:
   + 'overflow:auto;box-shadow:0 2px 10px rgba(0,0,0,.35)';
 let lastSaveError = '';    // why the last attempt did not land
 let conflictTries = 0;     // guards against a conflict loop
+let inConflict = false;    // the banner is asking a question, not just warning
 let deferredRemote = null; // a teammate's update held back while someone is mid-form
 let unsavedSince = null;   // when the oldest un-saved change was made
 let saveRetry = null;      // the pending automatic retry
 let saveTries = 0;
 
 function markSaved(){
-  unsavedSince = null; saveTries = 0;
+  unsavedSince = null; saveTries = 0; inConflict = false;
   clearTimeout(saveRetry); saveRetry = null;
   const el = document.getElementById('unsavedBanner');
   if(el) el.style.display = 'none';
@@ -897,11 +898,24 @@ function markUnsaved(why){
     el.style.cssText = BANNER_CSS;
     document.body.appendChild(el);
   }
+  const A = '<a href="#" style="color:#fff;text-decoration:underline" onclick="';
+  if(inConflict){
+    /* A clash needs an answer, and the answer is these two links. The minute
+       timer used to come round and redraw the ordinary wording over them,
+       leaving the person reading "trying again automatically" about something
+       that would never succeed on its own, with no way to resolve it. */
+    el.innerHTML = '<strong>Not saved \u2014 someone else has changed the workspace.</strong><br>'
+      + 'Your work here has not been written, and theirs has not been touched. Pick one:<br>'
+      + A + 'conflictKeepMine();return false;">Keep what is in this window</a> &nbsp;\u00b7&nbsp; '
+      + A + 'conflictTakeTheirs();return false;">Throw mine away and load theirs</a>';
+    el.style.display = '';
+    return;
+  }
   const mins = Math.floor((Date.now() - unsavedSince) / 60000);
-  el.innerHTML = '<strong>Not saved — this work only exists in this window.</strong><br>'
+  el.innerHTML = '<strong>Not saved \u2014 this work only exists in this window.</strong><br>'
     + 'Do not close this tab or open the app anywhere else until it saves. Trying again automatically'
-    + (mins >= 1 ? ' — unsaved for ' + mins + ' minute' + (mins===1?'':'s') : '') + '. '
-    + '<a href="#" style="color:#fff;text-decoration:underline" onclick="saveDB();return false;">Try now</a>'
+    + (mins >= 1 ? ' \u2014 unsaved for ' + mins + ' minute' + (mins===1?'':'s') : '') + '. '
+    + A + 'saveDB();return false;">Try now</a>'
     + '<div style="opacity:.85;font-size:12px;margin-top:4px">' + escapeHtml(why||'') + '</div>';
   el.style.display = '';
 }
@@ -996,6 +1010,7 @@ function saveDB(){
 async function handleSaveConflict(){
   const {data, error} = await sb.from('app_data')
     .select('data, rev').eq('id', APP_DATA_ROW_ID).maybeSingle();
+  inConflict = false;
   if(!error && data && conflictTries < 3){
     const serverJson = JSON.stringify(data.data);
     dbRev = Number(data.rev) || 0;
@@ -1014,16 +1029,10 @@ async function handleSaveConflict(){
     }
   }
   conflictTries = 0;
+  inConflict = true;
   lastSaveError = 'Someone else has saved since this window last caught up.';
-  setSyncStatus('Not saved — someone else changed it');
+  setSyncStatus('Not saved \u2014 someone else changed it');
   markUnsaved(lastSaveError);
-  const el = document.getElementById('unsavedBanner');
-  if(el) el.innerHTML = '<strong>Not saved — someone else has changed the workspace.</strong><br>'
-    + 'Your work here has not been written, and theirs has not been touched. Pick one:<br>'
-    + '<a href="#" style="color:#fff;text-decoration:underline" '
-    + 'onclick="conflictKeepMine();return false;">Keep what is in this window</a> &nbsp;·&nbsp; '
-    + '<a href="#" style="color:#fff;text-decoration:underline" '
-    + 'onclick="conflictTakeTheirs();return false;">Throw mine away and load theirs</a>';
 }
 async function conflictKeepMine(){
   if(!confirm('This writes what is in this window over the other changes. Carry on?')) return;
