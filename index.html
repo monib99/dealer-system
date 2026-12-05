@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-04 b178</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-05 b179</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -966,7 +966,16 @@ function saveDB(){
     }
     catch(e){
       console.error('save failed', e);
-      lastSaveError = (e && e.message) ? e.message : 'Could not reach the server.';
+      /* The database now refuses a write that does not advance the revision,
+         so a window that has fallen behind is told no outright rather than
+         quietly matching no row. Retrying that would never succeed: it is the
+         same clash, and it goes to the same place. */
+      const msg = (e && (e.message || e.hint || '')) || '';
+      if(e && (e.code === '55000' || /out of date|held rev/i.test(msg))){
+        justSavedLocally = false;
+        return handleSaveConflict();
+      }
+      lastSaveError = msg || 'Could not reach the server.';
       setSyncStatus('Save failed — retrying');
       markUnsaved(lastSaveError);
       /* Back off, but never give up: 2s, 4s, 8s … to a minute. */
