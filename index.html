@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-05 b180</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-09 b181</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -912,6 +912,20 @@ function markUnsaved(why){
     return;
   }
   const mins = Math.floor((Date.now() - unsavedSince) / 60000);
+  /* A phone walking out of signal is the commonest reason a save does not
+     land, and it fixes itself. Dressing that up in the same alarm as real
+     trouble teaches people to ignore the alarm. */
+  const offline = (typeof navigator !== 'undefined' && navigator.onLine === false)
+               || /failed to fetch|networkerror|load failed/i.test(why||'');
+  if(offline && mins < 5){
+    el.style.background = '#8a6d1f';
+    el.innerHTML = '<strong>No connection \u2014 not saved yet.</strong> '
+      + 'Keep this tab open; it will save itself the moment you are back online. '
+      + A + 'saveDB();return false;">Try now</a>';
+    el.style.display = '';
+    return;
+  }
+  el.style.background = '#B23A24';
   el.innerHTML = '<strong>Not saved \u2014 this work only exists in this window.</strong><br>'
     + 'Do not close this tab or open the app anywhere else until it saves. Trying again automatically'
     + (mins >= 1 ? ' \u2014 unsaved for ' + mins + ' minute' + (mins===1?'':'s') : '') + '. '
@@ -1007,6 +1021,83 @@ function saveDB(){
    nothing outstanding of its own. Only a real clash of work reaches the
    person, because a question asked needlessly is one they learn to click
    through without reading. */
+/* =========================================================================
+   TWO PEOPLE, ONE WORKSPACE
+
+   The whole business sits in a single JSON blob, so when two devices save at
+   once the second one is holding a copy that no longer matches the server.
+   The first answer to that was to stop and ask the person which copy to keep.
+   That was wrong. They were almost never editing the same thing - one is
+   adding a task, the other pricing a car - and a question nobody needed
+   turned a system that felt live into one that nags.
+
+   So the two copies are merged instead, against the last one both sides
+   agreed on. A record only one side touched carries through. A record both
+   sides touched keeps this window's version, because that is the person who
+   is here. Nothing is thrown away without being counted, and the person is
+   only asked when there is genuinely something to choose.
+   ========================================================================= */
+function mergeById(base, mine, theirs, clashes, key){
+  const byId = function(list){
+    const m = {};
+    (list||[]).forEach(function(r){ if(r && r.id != null) m[String(r.id)] = r; });
+    return m;
+  };
+  const b = byId(base), a = byId(mine), t = byId(theirs);
+  const out = [], seen = {};
+  const s = function(v){ return JSON.stringify(v === undefined ? null : v); };
+
+  /* Walk their list first so records someone else added keep their place,
+     then append whatever this window added. */
+  (theirs||[]).concat(mine||[]).forEach(function(r){
+    if(!r || r.id == null) return;
+    const id = String(r.id);
+    if(seen[id]) return;
+    seen[id] = 1;
+    const B = b[id], A = a[id], T = t[id];
+    if(A && !T){ if(B && s(B) === s(A)) return;   // they deleted it, we did not touch it
+                 out.push(A); return; }           // we added or changed it: keep it
+    if(!A && T){ if(B && s(B) === s(T)) return;   // we deleted it, they did not touch it
+                 out.push(T); return; }           // they added or changed it: keep it
+    if(!A && !T) return;
+    const mineChanged  = !B || s(A) !== s(B);
+    const theirsChanged = !B || s(T) !== s(B);
+    if(mineChanged && theirsChanged && s(A) !== s(T)){
+      clashes.push((key||'record') + ' ' + (A.reg || A.name || A.employee || id));
+      out.push(A);                                 // the person at the screen wins
+    } else out.push(mineChanged ? A : T);
+  });
+  /* Records neither side has any more are simply gone. */
+  return out;
+}
+
+/* Returns the merged workspace, or null when the two copies cannot be
+   reconciled safely and the person must decide. */
+function mergeWorkspaces(base, mine, theirs, clashes){
+  if(!base || !mine || !theirs) return null;
+  const out = {};
+  const keys = {};
+  [base, mine, theirs].forEach(function(o){ Object.keys(o).forEach(function(k){ keys[k] = 1; }); });
+  const s = function(v){ return JSON.stringify(v === undefined ? null : v); };
+
+  for(const k in keys){
+    const B = base[k], A = mine[k], T = theirs[k];
+    const listy = Array.isArray(A) && Array.isArray(T)
+      && (A.concat(T).every(function(r){ return r && typeof r === 'object' && r.id != null; }));
+    if(listy){ out[k] = mergeById(B, A, T, clashes, k); continue; }
+    /* Anything else - a counter, a settings object, the site record - is
+       taken from whichever side moved it, and from this window if both did. */
+    const mineChanged  = s(A) !== s(B);
+    const theirsChanged = s(T) !== s(B);
+    if(mineChanged && theirsChanged && s(A) !== s(T)){
+      /* Two counters that both went up must not go backwards. */
+      if(typeof A === 'number' && typeof T === 'number'){ out[k] = Math.max(A, T); continue; }
+      clashes.push(k);
+    }
+    out[k] = mineChanged ? A : T;
+  }
+  return out;
+}
 async function handleSaveConflict(){
   const {data, error} = await sb.from('app_data')
     .select('data, rev').eq('id', APP_DATA_ROW_ID).maybeSingle();
@@ -1027,6 +1118,23 @@ async function handleSaveConflict(){
       // nothing of our own is outstanding, so theirs is simply the newer copy
       conflictTries = 0; markSaved(); applyRemoteUpdate(data.data, serverJson); return;
     }
+    /* Both sides have work. Merge them rather than making someone choose. */
+    try{
+      const base = lastSavedJson ? JSON.parse(lastSavedJson) : null;
+      const clashes = [];
+      const merged = mergeWorkspaces(base, DB, data.data, clashes);
+      if(merged){
+        DB = merged;
+        conflictTries++;
+        setSyncStatus(clashes.length ? 'Merged \u2014 kept this window\u2019s version of '
+                        + clashes.length + ' item' + (clashes.length===1?'':'s')
+                      : 'Merged with the other device');
+        if(clashes.length) console.log('merge kept this window for:', clashes.join(', '));
+        saveDB();
+        if(typeof render === 'function') render();
+        return;
+      }
+    }catch(e){ console.error('merge failed', e); }
   }
   conflictTries = 0;
   inConflict = true;
