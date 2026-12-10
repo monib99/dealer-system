@@ -149,7 +149,7 @@
   .fold-arrow{color:var(--muted);font-size:12px;width:11px;flex:none}
   .fold-title{font-weight:700;font-size:15px}
   .fold-sum{color:var(--muted);font-size:12.5px;margin-left:auto;white-space:nowrap}
-  .fold-bar > span:last-child:not(.fold-sum){margin-left:10px;display:flex;gap:7px;flex-wrap:wrap}
+  .fold-tools{margin-left:10px;display:flex;gap:7px;flex-wrap:wrap;align-items:center}
   .fold-body{display:none;padding:0 13px 13px}
   .fold.open .fold-body{display:block}
   .fold.open .fold-bar{border-bottom:1px solid var(--line)}
@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-09 b181</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-10 b182</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -8616,9 +8616,18 @@ function foldTeamSections(){
   heads.forEach(function(head){
     const title = (head.querySelector('h2') ? head.querySelector('h2').textContent : head.textContent) || '';
     const key = teamFoldKey(title);
-    /* Buttons that lived in the heading (Add pay record, Log my spend) move
-       onto the bar, and must not fold the section when pressed. */
-    const tools = head.querySelector('span, div:not(.section-title)');
+    /* Everything in the heading that is not the title itself moves onto the
+       bar. The first version of this looked for a span or a div, so a heading
+       whose button sat bare inside it - Payroll's Add pay record - handed
+       back nothing, and the button was destroyed with the heading. There was
+       then no way to add a pay record at all. Take every node but the h2. */
+    const tools = document.createElement('span');
+    tools.className = 'fold-tools';
+    Array.prototype.slice.call(head.childNodes).forEach(function(n){
+      if(n.nodeType === 1 && n.tagName === 'H2') return;
+      if(n.nodeType === 3 && !String(n.textContent).trim()) return;
+      tools.appendChild(n);
+    });
     const body = document.createElement('div');
     body.className = 'fold-body';
     let n = head.nextSibling;
@@ -8635,7 +8644,10 @@ function foldTeamSections(){
     bar.querySelector('.fold-title').textContent = title.trim();
     bar.querySelector('.fold-sum').textContent = teamFoldSummary(body);
     bar.onclick = function(){ teamFoldToggle(key, bar); };
-    if(tools){ tools.onclick = function(e){ e.stopPropagation(); }; bar.appendChild(tools); }
+    if(tools.childNodes.length){
+      tools.onclick = function(e){ e.stopPropagation(); };
+      bar.appendChild(tools);
+    }
     head.parentNode.insertBefore(wrap, head);
     wrap.appendChild(bar); wrap.appendChild(body);
     head.remove();
@@ -8651,11 +8663,6 @@ function renderTeam(){
   <div class="topbar">
     <div><h1>Team &amp; Pay</h1><div class="date">Staff, company spend and payroll ${isManager()?'':'· showing your own records'}</div></div>
     <div style="display:flex;gap:7px;flex-wrap:wrap">
-      ${isSuperAdmin() && teamView==='overview'?`<button class="btn btn-ghost" onclick="openSpendImport()">📒 Enter the spend record</button>`:''}
-      ${isSuperAdmin() && teamView==='overview'?`<button class="btn btn-ghost" onclick="openMbImport()">🧾 Monib's own costs</button>`:''}
-      ${isSuperAdmin() && teamView==='overview' && hsInvestor()?`<button class="btn btn-ghost" onclick="openHsFix()">🧾 Correct Haji Sahib's list</button>`:''}
-      ${isSuperAdmin() && teamView==='overview' && hsInvestor()?`<button class="btn btn-ghost" onclick="openHsRebuild()">🔧 Rebuild Haji Sahib's account</button>`:''}
-      ${isSuperAdmin() && teamView==='overview' && ownMoneyRows('Monib').length?`<button class="btn btn-ghost" onclick="openOwnPocketSetup('Monib')">👤 Give Monib his own page</button>`:''}
       ${isManager() && teamView==='overview'?`<button class="btn btn-ghost" onclick="openPersonSpend()">👤 What one person has spent</button>`:''}
       ${isManager() && teamView==='overview'?`<button class="btn btn-brand" onclick="openAddTeamMember()">+ Add team member</button>`:''}
     </div>
