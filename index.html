@@ -641,7 +641,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-10 b182</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-12 b183</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -4924,6 +4924,91 @@ function studioRevert(){
   saveDB(); render();
   alert(n + ' photo' + (n===1?'':'s') + ' put back.');
 }
+/* =========================================================================
+   PICTURES THAT NEVER LEFT THE RECORD
+
+   A photo belongs in storage, with only a short link kept against the car.
+   A few were written the other way round - the whole image, as text, inside
+   the car's own record. They are invisible on screen and look like any other
+   photo, but every one of them is carried up and down on every single save,
+   on every device, and copied into every backup.
+
+   Four of them came to about a quarter of everything the app was sending.
+   This finds any such picture and takes it out.
+   ========================================================================= */
+function fatPhotoList(){
+  const out = [];
+  (DB.vehicles||[]).forEach(function(v){
+    (v.photos||[]).forEach(function(p, i){
+      const txt = (p && typeof p === 'object') ? String(p.id || p.url || '') : String(p || '');
+      if(txt.slice(0, 200).indexOf('base64,') >= 0){
+        out.push({vid: v.id, reg: v.reg || '(no reg)', i: i,
+                  bytes: JSON.stringify(p).length});
+      }
+    });
+  });
+  return out;
+}
+function fmtKb(n){ return (n/1024) < 1024 ? Math.round(n/1024) + ' kB'
+                                          : ((n/1048576).toFixed(1) + ' MB'); }
+function openFatPhotos(){
+  if(!isManager()){ alert('Only a manager can do this.'); return; }
+  const list = fatPhotoList();
+  const whole = JSON.stringify(DB).length;
+  if(!list.length){
+    alert('Nothing to clear \u2014 every picture is already stored properly.');
+    return;
+  }
+  const bytes = list.reduce(function(n, x){ return n + x.bytes; }, 0);
+  const byCar = {};
+  list.forEach(function(x){
+    byCar[x.reg] = byCar[x.reg] || {n: 0, bytes: 0, kept: 0};
+    byCar[x.reg].n++; byCar[x.reg].bytes += x.bytes;
+  });
+  Object.keys(byCar).forEach(function(reg){
+    const v = (DB.vehicles||[]).find(function(x){ return (x.reg||'(no reg)') === reg; });
+    byCar[reg].kept = v ? (v.photos||[]).length - byCar[reg].n : 0;
+  });
+  openModal('<button class="close-x" onclick="closeModal()">\u2715</button>'
+    + '<h3>Clear out oversized pictures</h3>'
+    + '<div class="small-muted" style="margin-bottom:12px">These pictures were saved into the car\u2019s own '
+    + 'record instead of into storage, so they are sent again on every save by every device. '
+    + 'Removing them makes the whole app quicker. Every other photo on these cars is untouched.</div>'
+    + '<table><thead><tr><th>Car</th><th>To remove</th><th>Photos kept</th><th style="text-align:right">Space</th></tr></thead><tbody>'
+    + Object.keys(byCar).sort().map(function(reg){
+        const c = byCar[reg];
+        return '<tr><td><b>' + escapeHtml(reg) + '</b></td><td>' + c.n + '</td><td>' + c.kept
+             + '</td><td style="text-align:right">' + fmtKb(c.bytes) + '</td></tr>'; }).join('')
+    + '</tbody></table>'
+    + '<div class="card" style="box-shadow:none;padding:12px 14px;margin-top:12px">'
+    + '<div class="k"><span class="muted">Every save sends now</span><b>' + fmtKb(whole) + '</b></div>'
+    + '<div class="k"><span class="muted">After this</span><b style="color:var(--green)">'
+    + fmtKb(whole - bytes) + '</b></div></div>'
+    + '<div class="small-muted" style="margin-top:10px">This cannot be undone from here, but a copy of '
+    + 'everything as it stands is kept in the backups before the change is written.</div>'
+    + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'
+    + '<button class="btn btn-danger" onclick="runFatPhotos()">Remove ' + list.length
+    + ' picture' + (list.length===1?'':'s') + ' \u2014 save ' + fmtKb(bytes) + '</button></div>');
+}
+function runFatPhotos(){
+  const list = fatPhotoList();
+  if(!list.length){ closeModal(); return; }
+  const bytes = list.reduce(function(n, x){ return n + x.bytes; }, 0);
+  /* Work backwards through each car so removing one does not shift the next. */
+  const byVeh = {};
+  list.forEach(function(x){ (byVeh[x.vid] = byVeh[x.vid] || []).push(x.i); });
+  Object.keys(byVeh).forEach(function(vid){
+    const v = (DB.vehicles||[]).find(function(x){ return x.id === vid; });
+    if(!v || !Array.isArray(v.photos)) return;
+    byVeh[vid].sort(function(a,b){ return b - a; }).forEach(function(i){ v.photos.splice(i, 1); });
+  });
+  logChange('vehicle', 'Oversized pictures cleared',
+    {id:'', label: list.length + ' picture' + (list.length===1?'':'s')},
+    'Carried on every save', fmtKb(bytes), '0',
+    'Removed from ' + Object.keys(byVeh).length + ' car records');
+  saveDB(); closeModal(); render();
+  alert('Done \u2014 ' + fmtKb(bytes) + ' less to send on every save from now on.');
+}
 function renderStock(){
   const isCurrent = v => !v.sale && v.status!=='sold' && !vGone(v);
   let list = DB.vehicles.filter(v=>{
@@ -4979,6 +5064,8 @@ function renderStock(){
         .map(([k,l])=>`<option value="${k}" ${effSort===k?'selected':''}>${l}</option>`).join('')}
     </select>
     <button class="btn btn-ghost btn-sm" onclick="exportStockCSV()">⬇ Export CSV</button>
+    ${isManager() && fatPhotoList().length?`<button class="btn btn-amber btn-sm" onclick="openFatPhotos()"
+      title="Some pictures are being carried on every save">🧹 Speed up (${fatPhotoList().length} oversized photo${fatPhotoList().length===1?'':'s'})</button>`:''}
     ${isManager()?`<button class="btn btn-ghost btn-sm" onclick="openSourcingCheck()">💷 Check a car before buying</button><button class="btn btn-brand btn-sm" onclick="publishToWebsite()">🌐 Publish to website</button><button class="btn btn-ghost btn-sm" onclick="openGapList()">⚠ Incomplete (${gapCount(false)})</button><button class="btn btn-ghost btn-sm" onclick="exportStockForWebsite()">⬇ stock.json</button><span class="small-muted">${DB.websitePublishedAt?`Last published ${fmtDate(DB.websitePublishedAt.slice(0,10))} · ${DB.websitePublishedCount||0} cars`:'Not published yet'}</span>`:''}
   </div>
   <div class="card" style="padding:0;overflow:auto;">
