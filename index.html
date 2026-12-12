@@ -635,6 +635,7 @@
           <div class="nav-item" data-tab="website" onclick="App.go('website')">🌐 Website</div>
           <div class="nav-item" data-tab="forms" onclick="App.go('forms')">🖨️ Forms</div>
           <div class="nav-item" data-tab="audit" onclick="App.go('audit')">🔍 Change log</div>
+          <div class="nav-item" onclick="openHealthCheck()">🩺 Health check</div>
         </div>
       </div>
       <div class="foot">
@@ -5008,6 +5009,224 @@ function runFatPhotos(){
     'Removed from ' + Object.keys(byVeh).length + ' car records');
   saveDB(); closeModal(); render();
   alert('Done \u2014 ' + fmtKb(bytes) + ' less to send on every save from now on.');
+}
+/* =========================================================================
+   HEALTH CHECK
+
+   One page that answers three questions without anyone having to know where
+   to look: is the app slow and why, is anything carrying weight it does not
+   need, and is there anything in the data that looks wrong.
+
+   Every check reports what it found in plain words. A check that can be put
+   right safely and automatically offers a button; one that needs a person's
+   judgement says what to look at and leaves it alone. Nothing here changes
+   anything until it is pressed.
+   ========================================================================= */
+function hcBytes(n){
+  if(n < 1024) return n + ' bytes';
+  if(n < 1048576) return Math.round(n/1024) + ' kB';
+  return (n/1048576).toFixed(2) + ' MB';
+}
+function hcPartSize(key){ try{ return JSON.stringify(DB[key] || null).length; }catch(e){ return 0; } }
+
+/* Each check returns {level, found, detail, fix} - fix is the name of a
+   function to run, present only where the change is safe to make blind. */
+const HEALTH_CHECKS = [
+  { id:'size', group:'Speed', name:'How much each save sends',
+    run:function(){
+      const n = JSON.stringify(DB).length;
+      return { level: n > 1500000 ? 'bad' : n > 800000 ? 'warn' : 'ok',
+               found: hcBytes(n),
+               detail: n > 800000
+                 ? 'Every save sends all of this, from every device. Anything cleared below comes straight off it.'
+                 : 'This is a healthy size for a save.' };
+    }},
+  { id:'photos', group:'Speed', name:'Pictures kept inside car records',
+    run:function(){
+      const list = fatPhotoList();
+      const bytes = list.reduce(function(n,x){ return n + x.bytes; }, 0);
+      if(!list.length) return { level:'ok', found:'none', detail:'Every picture is stored properly.' };
+      return { level: bytes > 200000 ? 'bad' : 'warn',
+               found: list.length + ' picture' + (list.length===1?'':'s') + ' · ' + hcBytes(bytes),
+               detail:'These were saved into the car’s record instead of into storage, so they are carried on '
+                    + 'every save. The cars keep all their other photos.',
+               fix:'openFatPhotos', fixLabel:'Review and clear' };
+    }},
+  { id:'storage', group:'Speed', name:'Is photo storage accepting uploads',
+    run:function(){
+      const list = fatPhotoList();
+      return list.length
+        ? { level:'warn', found:'possibly not',
+            detail:'Pictures end up inside the record only when storage refuses an upload. If this keeps '
+                 + 'happening, use Test photo storage in the menu to see why.' }
+        : { level:'ok', found:'yes', detail:'Recent photos went to storage as they should.' };
+    }},
+  { id:'audit', group:'Tidy up', name:'Change log history',
+    run:function(){
+      const n = (DB.audit||[]).length, bytes = hcPartSize('audit');
+      return { level: n > 600 ? 'warn' : 'ok',
+               found: n + ' entries · ' + hcBytes(bytes),
+               detail: n > 600
+                 ? 'Older entries are carried on every save. Keeping the most recent 300 is plenty for '
+                 + 'checking who changed what.'
+                 : 'A reasonable amount of history.',
+               fix: n > 600 ? 'hcTrimAudit' : null, fixLabel:'Keep the last 300' };
+    }},
+  { id:'trash', group:'Tidy up', name:'Deleted items still held',
+    run:function(){
+      const t = DB.trash||[], bytes = hcPartSize('trash');
+      const old = t.filter(function(x){
+        const d = x && (x.at || x.deletedAt || x.date);
+        return d && (Date.now() - new Date(d).getTime()) > 30*86400000;
+      });
+      if(!t.length) return { level:'ok', found:'none', detail:'Nothing waiting in the bin.' };
+      return { level: old.length ? 'warn' : 'ok',
+               found: t.length + ' item' + (t.length===1?'':'s') + ' · ' + hcBytes(bytes),
+               detail: old.length
+                 ? old.length + ' of them were deleted more than 30 days ago and can go for good.'
+                 : 'All recent, still worth keeping in case something needs putting back.',
+               fix: old.length ? 'hcEmptyOldTrash' : null, fixLabel:'Clear the old ones' };
+    }},
+  { id:'dupteam', group:'Things to check', name:'The same person twice on the team',
+    run:function(){
+      const seen = {}, dupes = [];
+      (DB.team||[]).forEach(function(m){
+        const k = nameKey(m.name||'');
+        if(!k) return;
+        if(seen[k]) dupes.push(m.name); else seen[k] = 1;
+      });
+      return dupes.length
+        ? { level:'warn', found: dupes.join(', '),
+            detail:'Listed more than once, which splits their pay and spending across two records. '
+                 + 'Open Team & Pay and remove whichever is empty.' }
+        : { level:'ok', found:'none', detail:'Everyone appears once.' };
+    }},
+  { id:'dupreg', group:'Things to check', name:'The same registration twice',
+    run:function(){
+      const seen = {}, dupes = [];
+      (DB.vehicles||[]).forEach(function(v){
+        const k = String(v.reg||'').toUpperCase().replace(/\s+/g,'');
+        if(!k) return;
+        if(seen[k]) dupes.push(k); else seen[k] = 1;
+      });
+      return dupes.length
+        ? { level:'bad', found: dupes.slice(0,6).join(', ') + (dupes.length>6?' and more':''),
+            detail:'Two records for one car mean its costs and its sale can be counted twice.' }
+        : { level:'ok', found:'none', detail:'Every registration appears once.' };
+    }},
+  { id:'nocost', group:'Things to check', name:'Cars with nothing paid recorded',
+    run:function(){
+      const bad = (DB.vehicles||[]).filter(function(v){
+        return v.status !== 'sold' && !(Number(vehiclePurchasePrice(v))||0); });
+      return bad.length
+        ? { level:'warn', found: bad.length + ' car' + (bad.length===1?'':'s'),
+            detail:'Showing as free, so your stock value and every margin on them is wrong: '
+                 + bad.slice(0,8).map(function(v){ return v.reg||'(no reg)'; }).join(', ')
+                 + (bad.length>8?' and more':'') }
+        : { level:'ok', found:'none', detail:'Every car in stock has a purchase price.' };
+    }},
+  { id:'soldnoprice', group:'Things to check', name:'Sold cars with no sale price',
+    run:function(){
+      const bad = (DB.vehicles||[]).filter(function(v){
+        return v.status === 'sold' && !(Number(v.sale && v.sale.salePrice)||0); });
+      return bad.length
+        ? { level:'bad', found: bad.length + ' car' + (bad.length===1?'':'s'),
+            detail:'Marked sold with nothing taken, so the profit on them reads as a loss: '
+                 + bad.slice(0,8).map(function(v){ return v.reg||'(no reg)'; }).join(', ') }
+        : { level:'ok', found:'none', detail:'Every sold car has a price against it.' };
+    }},
+  { id:'mzdouble', group:'Things to check', name:'Investor money counted twice',
+    run:function(){
+      const bad = [];
+      (DB.vehicles||[]).forEach(function(v){
+        if(v.ownerType !== 'muzarib' || !v.muzaribId) return;
+        if(v.boughtWithInvestorCash && typeof carCapitalTx === 'function' && carCapitalTx(v.id))
+          bad.push(v.reg||'(no reg)');
+      });
+      return bad.length
+        ? { level:'bad', found: bad.join(', '),
+            detail:'Each of these is recorded both as bought with his cash and as a car he handed in, '
+                 + 'so the same money is on his account twice.' }
+        : { level:'ok', found:'none', detail:'No investor car is counted on both sides.' };
+    }},
+  { id:'saved', group:'Speed', name:'Is everything saved',
+    run:function(){
+      if(typeof unsavedSince !== 'undefined' && unsavedSince)
+        return { level:'bad', found:'no',
+                 detail:'There is work in this window that has not reached the server. Do not close this tab.' };
+      return { level:'ok', found:'yes', detail:'Everything in this window is on the server.' };
+    }}
+];
+
+function hcTrimAudit(){
+  const a = DB.audit || [];
+  if(a.length <= 300){ alert('Nothing to trim.'); return; }
+  if(!confirm('Keep the most recent 300 changes and let ' + (a.length-300) + ' older ones go?\n\n'
+            + 'A copy of everything as it stands is in the backups first.')) return;
+  const before = hcPartSize('audit');
+  DB.audit = a.slice(-300);
+  logChange('system','Change log trimmed', {id:'',label:'Change log'},
+    'Entries', String(a.length), '300', 'Older history let go to speed up saving');
+  saveDB(); render();
+  alert('Done — ' + hcBytes(before - hcPartSize('audit')) + ' off every save.');
+}
+function hcEmptyOldTrash(){
+  const t = DB.trash || [];
+  const keep = t.filter(function(x){
+    const d = x && (x.at || x.deletedAt || x.date);
+    return !(d && (Date.now() - new Date(d).getTime()) > 30*86400000);
+  });
+  if(keep.length === t.length){ alert('Nothing old enough to clear.'); return; }
+  if(!confirm('Permanently remove ' + (t.length-keep.length) + ' item'
+            + ((t.length-keep.length)===1?'':'s') + ' deleted over 30 days ago?\n\n'
+            + 'This cannot be undone from here.')) return;
+  const before = hcPartSize('trash');
+  DB.trash = keep;
+  logChange('system','Old deleted items cleared', {id:'',label:'Bin'},
+    'Items', String(t.length), String(keep.length), 'Deleted more than 30 days ago');
+  saveDB(); render();
+  alert('Done — ' + hcBytes(before - hcPartSize('trash')) + ' off every save.');
+}
+
+function openHealthCheck(){
+  if(!isManager()){ alert('Only a manager can run the health check.'); return; }
+  const res = HEALTH_CHECKS.map(function(c){
+    let r; try{ r = c.run(); }
+    catch(e){ r = {level:'warn', found:'could not check', detail:String(e.message||e)}; }
+    return {c:c, r:r};
+  });
+  const bad = res.filter(function(x){ return x.r.level==='bad'; }).length;
+  const warn = res.filter(function(x){ return x.r.level==='warn'; }).length;
+  const dot = {ok:'var(--green)', warn:'var(--amber)', bad:'var(--red)'};
+  const word = {ok:'Fine', warn:'Worth a look', bad:'Needs attention'};
+  const groups = ['Speed','Tidy up','Things to check'];
+  openModal('<button class="close-x" onclick="closeModal()">✕</button>'
+    + '<h3>Health check</h3>'
+    + '<div class="small-muted" style="margin-bottom:14px">'
+    + (bad||warn
+        ? (bad ? bad + ' thing' + (bad===1?'':'s') + ' needing attention' : '')
+          + (bad&&warn ? ' and ' : '')
+          + (warn ? warn + ' worth a look' : '') + '. Nothing changes until you press something.'
+        : 'Everything looks healthy.')
+    + '</div>'
+    + groups.map(function(g){
+        const rows = res.filter(function(x){ return x.c.group === g; });
+        if(!rows.length) return '';
+        return '<div style="font-weight:700;margin:14px 0 7px">' + g + '</div>'
+          + rows.map(function(x){
+              return '<div class="card" style="box-shadow:none;padding:11px 13px;margin-bottom:7px">'
+                + '<div style="display:flex;align-items:center;gap:9px">'
+                + '<span style="width:9px;height:9px;border-radius:50%;flex:none;background:'
+                + dot[x.r.level] + '"></span>'
+                + '<b style="flex:1">' + escapeHtml(x.c.name) + '</b>'
+                + '<span class="small-muted">' + escapeHtml(String(x.r.found)) + '</span></div>'
+                + '<div class="small-muted" style="margin-top:5px">' + escapeHtml(x.r.detail||'') + '</div>'
+                + (x.r.fix ? '<div style="margin-top:8px"><button class="btn btn-sm btn-amber" onclick="closeModal();'
+                    + x.r.fix + '()">' + escapeHtml(x.r.fixLabel||'Put it right') + '</button></div>' : '')
+                + '</div>'; }).join('');
+      }).join('')
+    + '<div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Close</button>'
+    + '<button class="btn btn-brand" onclick="closeModal();openHealthCheck()">Run again</button></div>');
 }
 function renderStock(){
   const isCurrent = v => !v.sale && v.status!=='sold' && !vGone(v);
