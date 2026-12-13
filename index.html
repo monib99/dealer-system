@@ -642,7 +642,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b186</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b187</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -3338,6 +3338,25 @@ function motList(){
       return a.m.days - b.m.days;
     });
 }
+/* The MOT cell in the stock table: the date on top, what it means under it.
+   A sold car just shows the date plainly - no urgency once it has gone. */
+function motCellHtml(v){
+  const grey = 'var(--grey)';
+  if(!v) return '<span class="small-muted">—</span>';
+  const d = v.motExpiry ? fmtDate(v.motExpiry) : null;
+  if(v.sale) return d ? `<span class="small-muted">${d}</span>` : '<span class="small-muted">—</span>';
+  const m = motState(v);
+  if(m.key === 'none') return `<span class="small-muted" title="Fill it from the registration on the car">Not recorded</span>`;
+  const colour = m.key === 'expired' ? 'var(--red)'
+               : m.key === 'soon'    ? 'var(--amber)'
+               : m.key === 'booked'  ? 'var(--blue)' : grey;
+  const note = m.key === 'booked'  ? 'MOT needed'
+             : m.key === 'expired' ? (m.days === 0 ? 'Expires today' : 'Expired')
+             : m.key === 'soon'    ? m.days + ' day' + (m.days===1?'':'s') + ' left'
+             : m.days + ' days left';
+  return `<span style="color:${colour};font-weight:${m.key==='ok'?'400':'700'}">${d || 'No date'}</span>
+          <div class="small-muted" style="color:${colour}">${note}</div>`;
+}
 function motCounts(){
   const l = motList(), c = { booked:0, expired:0, soon:0, none:0 };
   l.forEach(x => c[x.m.key]++);
@@ -5359,6 +5378,10 @@ function renderStock(){
                     - ((a.sale?vehicleProfit(a):(Number(a.askingPrice)||0)-vehicleCostTotal(a))),
     costhigh: (a,b)=> vehicleCostTotal(b)-vehicleCostTotal(a),
     longest:  (a,b)=> (a.dateAdded||'').localeCompare(b.dateAdded||''),
+    /* soonest MOT first; cars with no date recorded go to the back */
+    motdue:   (a,b)=> { const x=daysUntil(a.motExpiry), y=daysUntil(b.motExpiry);
+                        if(x===null && y===null) return 0;
+                        if(x===null) return 1; if(y===null) return -1; return x-y; },
     reg:      (a,b)=> (a.reg||'').localeCompare(b.reg||''),
   };
   // belt and braces: the Sold tab never shows an arbitrary order
@@ -5395,6 +5418,7 @@ function renderStock(){
     <select class="btn btn-ghost btn-sm" onchange="stockSort=this.value;render()" title="Sort the list">
       ${[['newest','Newest in stock'],['oldest','Oldest in stock'],['longest','Longest unsold'],
          ['soldlast','Sold most recently'],['soldfirst','Sold earliest'],
+         ['motdue','MOT due soonest'],
          ...(canSeeMoney()?[['margin','Biggest margin'],['costhigh','Most expensive']]:[]),
          ['reg','Registration A–Z']]
         .map(([k,l])=>`<option value="${k}" ${effSort===k?'selected':''}>${l}</option>`).join('')}
@@ -5406,7 +5430,7 @@ function renderStock(){
   </div>
   <div class="card" style="padding:0;overflow:auto;">
     ${list.length===0? `<div class="empty"><div class="big">No vehicles here</div>Add your first vehicle by registration to get started.</div>` : `
-    <table><thead><tr><th>Reg</th><th>Make / Model</th>${canSeeMoney()?`<th>Funded by</th>`:''}<th>Status</th><th>Leads</th><th>Issues</th>${canSeeMoney()?`<th>Cost so far</th>`:''}<th>Asking</th><th>Sold</th>${canSeeMoney()?`<th>Margin</th>`:''}<th></th></tr></thead><tbody>
+    <table><thead><tr><th>Reg</th><th>Make / Model</th>${canSeeMoney()?`<th>Funded by</th>`:''}<th>Status</th><th>Leads</th><th>Issues</th><th>MOT</th>${canSeeMoney()?`<th>Cost so far</th>`:''}<th>Asking</th><th>Sold</th>${canSeeMoney()?`<th>Margin</th>`:''}<th></th></tr></thead><tbody>
     ${list.map(v=>{
       const cost = vehicleCostTotal(v);
       const margin = v.sale? vehicleProfit(v) : (Number(v.askingPrice)||0)-cost;
@@ -5418,11 +5442,10 @@ function renderStock(){
             return a?`<div style="font-weight:400" class="small-muted">📅 ${apptLabel(a.appointment)} ${apptWhen(a.appointment)}</div>`:'';})()}</td>
         <td>${v.make||''} ${v.model||''}<div class="small-muted">${v.year||''} ${v.color||''}</div></td>
         ${canSeeMoney()?`<td>${isMuzaribCar(v)?`<span class="tag tag-amber">${escapeHtml(muzaribName(v.muzaribId))}</span>`:'<span class="small-muted">Company</span>'}</td>`:''}
-        <td><span class="tag ${statusTagClass(vStatus(v))}">${statusLabel(vStatus(v))}</span>${vehicleReservation(v.id)?' <span class="tag tag-purple">Reserved</span>':''}${
-          (function(){ const m=motState(v); return (!v.sale && ['booked','expired','soon'].includes(m.key))
-            ? ` <span class="tag ${m.tag}" title="${escapeHtml(m.label)}">MOT</span>` : ''; })()}</td>
+        <td><span class="tag ${statusTagClass(vStatus(v))}">${statusLabel(vStatus(v))}</span>${vehicleReservation(v.id)?' <span class="tag tag-purple">Reserved</span>':''}</td>
         <td onclick="event.stopPropagation();leadVehicleFilter='${v.id}';leadView='list';leadFilter='all';App.go('leads')">${(()=>{const a=activeLeadsForVehicle(v.id).length,t=leadsForVehicle(v.id).length;return t?`<span class="tag ${a?'tag-brand':'tag-grey'}" title="${a} active of ${t} total">${a} / ${t}</span>`:(v.status==='sold'?'—':'<span class="small-muted">0</span>');})()}</td>
         <td>${pendingCostCount(v)?`<span class="tag tag-amber" title="Finished work with no cost recorded">£?</span> `:''}${openIss>0?`<span class="tag tag-red">${openIss} open</span>`:'<span class="tag tag-green">Clear</span>'}</td>
+        <td style="white-space:nowrap">${motCellHtml(v)}</td>
         ${canSeeMoney()?`<td>${fmtMoney(cost)}</td>`:''}
         <td>${v.sale? fmtMoney(v.sale.salePrice) : fmtMoney(v.askingPrice)}</td>
         <td>${v.sale && v.sale.date
