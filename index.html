@@ -642,7 +642,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b187</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b188</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -3506,6 +3506,17 @@ function renderInner(){
   if(ldNav) ldNav.classList.toggle('has-alert', leadsDue().length>0);
 
   const main = document.getElementById('main');
+  /* A car being worked on stays on screen. Anything that redraws the app -
+     a save, a merge with another device, a teammate's change - used to land
+     back on the stock list and lose the place, which is maddening halfway
+     through entering a car. The detail view is the stock tab whenever a car
+     is open, so every redraw keeps it. Leaving the car is what clears
+     activeVehicleId, not redrawing. */
+  if(currentTab==='stock' && activeVehicleId
+     && (DB.vehicles||[]).some(v=>v.id===activeVehicleId)){
+    renderVehicleDetail();
+    return;
+  }
   let html = '';
   if(currentTab==='dashboard') html = renderDashboard();
   else if(currentTab==='stock') html = renderStock();
@@ -3529,7 +3540,9 @@ function renderInner(){
   if(currentTab==='website' && typeof initSectionDrag==='function') initSectionDrag();
 }
 const App = {
-  go(tab){ currentTab = tab; closeModal(); closeMobileMenu(); render(); },
+  /* Going to a tab means leaving whatever car was open - including "Back to
+     stock", which is this same call. openVehicle sets it again. */
+  go(tab){ activeVehicleId = null; currentTab = tab; closeModal(); closeMobileMenu(); render(); },
   setBizName(v){ DB.bizName = v; saveDB(); }
 };
 function toggleMobileMenu(){ document.getElementById('sidebarNavItems').classList.toggle('open'); }
