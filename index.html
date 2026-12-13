@@ -642,7 +642,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-12 b184</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b185</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -768,6 +768,9 @@ function isSuperAdmin(){ return currentUserRole==='superadmin'; }
 function isManager(){ return currentUserRole==='manager' || currentUserRole==='superadmin'; }
 function roleLabel(r){ return r==='superadmin'?'Super Admin':(r==='manager'?'Manager':'Staff'); }
 function normaliseRole(r){ return (r==='superadmin'||r==='manager')?r:'staff'; }
+/* What a car cost us and what we make on it is manager-and-above only.
+   Staff see the asking price and the sold price — never cost, margin or profit. */
+function canSeeMoney(){ return isManager(); }
 let currentUserTeamId = null;
 let stockFilter = 'current';
 let stockSearch = '';
@@ -2649,12 +2652,13 @@ function fmVehicleRecord(vid){
           '<tr class="tot"><td colspan="2">Total spent</td><td class="r">'+
             (spent!==null?fmtMoney(spent):'£')+'</td></tr></tbody></table></div>'+
       '<div class="blk"><div class="bar"><b>Bought and sold</b></div>'+
-        ROW(F('Bought from',1.3)+F('Purchase price (£)',1, (Number(c.purchase)||0)?fmtMoney(c.purchase):''))+
-        ROW(F('Total spent (£)',1, spent!==null?fmtMoney(spent):'')+
+        /* the money lines print blank for staff - the boxes stay, the figures do not */
+        ROW(F('Bought from',1.3)+F('Purchase price (£)',1, (canSeeMoney() && (Number(c.purchase)||0))?fmtMoney(c.purchase):''))+
+        ROW(F('Total spent (£)',1, (canSeeMoney() && spent!==null)?fmtMoney(spent):'')+
             F('Date sold',1, v&&v.sale?fmtDate(v.sale.date):''))+
         ROW(F('Sale price (£)',1, v&&v.sale?fmtMoney(v.sale.salePrice):'')+
             F('Invoice no.',1, v&&v.sale?v.sale.invoiceNo:''))+
-        ROW(F('Profit (£)',1, v&&v.sale?fmtMoney(vehicleProfit(v)):'')+F('Sold by',1))+
+        ROW(F('Profit (£)',1, (canSeeMoney() && v&&v.sale)?fmtMoney(vehicleProfit(v)):'')+F('Sold by',1))+
         ROW(F('Remarks',1), '0')+
       '</div>'+
     '</div>'+
@@ -3392,6 +3396,12 @@ function renderInner(){
   /* The day book is the manager's to keep - staff should not see the link at all. */
   const cbNav = document.querySelector('.nav-item[data-tab="cashbook"]');
   if(cbNav) cbNav.style.display = isManager() ? '' : 'none';
+  /* Reports is nothing but cost, margin and profit - staff do not see it,
+     and Company assets is the same story for what the business owns. */
+  const rpNav = document.querySelector('.nav-item[data-tab="reports"]');
+  if(rpNav) rpNav.style.display = canSeeMoney() ? '' : 'none';
+  const coNav = document.querySelector('.nav-item[data-tab="company"]');
+  if(coNav) coNav.style.display = canSeeMoney() ? '' : 'none';
   // Ideas & Capital is the owner's planning space.
   const bdNav = document.querySelector('.nav-item[data-tab="boardroom"]');
   if(bdNav) bdNav.style.display = isSuperAdmin() ? '' : 'none';
@@ -3399,6 +3409,7 @@ function renderInner(){
   if(auNav) auNav.style.display = isSuperAdmin() ? '' : 'none';
   if(currentTab==='audit' && !isSuperAdmin()) currentTab = 'dashboard';
   if(['muzaribat','website','cashbook'].includes(currentTab) && !isManager()) currentTab = 'dashboard';
+  if(['reports','company'].includes(currentTab) && !canSeeMoney()) currentTab = 'dashboard';
   if(currentTab==='boardroom' && !isSuperAdmin()) currentTab = 'dashboard';
   const overdueIssues = allOpenIssues().filter(i=>isOverdue(i.reminderDate));
   const overdueTasks = DB.tasks.filter(t=>!t.done && isOverdue(t.date));
@@ -4266,15 +4277,16 @@ function renderDashboard(){
 
   <div class="grid kpi-grid">
     <div class="card kpi" style="cursor:pointer" onclick="App.go('stock')"><div class="label">Vehicles in stock</div><div class="value">${val.count}</div><div class="sub">${Object.entries(byStatus).map(([k,v])=>`${v} ${statusLabel(k)}`).join(' · ')||'—'}</div></div>
-    <div class="card kpi" ${isManager()?`style="cursor:pointer" onclick="App.go('reports')"`:''}><div class="label">Stock cost value</div><div class="value small">${fmtMoney(val.costValue)}</div><div class="sub">Total spent so far, unsold stock</div></div>
-    <div class="card kpi" ${isManager()?`style="cursor:pointer" onclick="App.go('reports')"`:''}><div class="label">Stock selling value</div><div class="value small">${fmtMoney(val.sellValue)}</div><div class="sub">Potential margin: ${fmtMoney(val.sellValue-val.costValue)}</div></div>
-    <div class="card kpi" ${isManager()?`style="cursor:pointer" onclick="App.go('reports')"`:''}><div class="label">Sales this week</div><div class="value">${thisWeek.length}</div><div class="sub">${fmtMoney(weekRevenue)} revenue · ${fmtMoney(weekProfit)} profit</div></div>
+    ${canSeeMoney()?`<div class="card kpi" style="cursor:pointer" onclick="App.go('reports')"><div class="label">Stock cost value</div><div class="value small">${fmtMoney(val.costValue)}</div><div class="sub">Total spent so far, unsold stock</div></div>`:''}
+    <div class="card kpi" ${canSeeMoney()?`style="cursor:pointer" onclick="App.go('reports')"`:''}><div class="label">Stock selling value</div><div class="value small">${fmtMoney(val.sellValue)}</div><div class="sub">${canSeeMoney()?`Potential margin: ${fmtMoney(val.sellValue-val.costValue)}`:`Across all unsold stock`}</div></div>
+    <div class="card kpi" ${canSeeMoney()?`style="cursor:pointer" onclick="App.go('reports')"`:''}><div class="label">Sales this week</div><div class="value">${thisWeek.length}</div><div class="sub">${canSeeMoney()?`${fmtMoney(weekRevenue)} revenue · ${fmtMoney(weekProfit)} profit`:`${fmtMoney(weekRevenue)} taken`}</div></div>
     <div class="card kpi" style="cursor:pointer" onclick="App.go('tasks');taskView='issues';render()"><div class="label">Open issues</div><div class="value">${allOpenIssues().length}</div><div class="sub">${dueSoonIssues.length} due within 2 days</div></div>
     <div class="card kpi" ${isManager()?`style="cursor:pointer" onclick="App.go('team')"`:''}><div class="label">Owed to staff</div><div class="value small">${fmtMoney(owedToStaff)}</div><div class="sub">Unreimbursed company spend</div></div>
   </div>
   <div class="small-muted" style="margin:-12px 0 18px;">Tap a card above to jump straight to that section.</div>
 
-  ${(()=>{ const sp = stockSplit(); if(!sp.all.count) return '';
+  ${(()=>{ if(!canSeeMoney()) return '';   /* who funded which car is not staff business */
+           const sp = stockSplit(); if(!sp.all.count) return '';
     const pct = sp.all.cost ? Math.round(sp.mz.cost/sp.all.cost*100) : 0;
     return `
     <div class="section-title"><h2>Who owns the stock</h2>${isManager()?`<span class="small-muted" style="cursor:pointer" onclick="App.go('company')">Company assets →</span>`:''}</div>
@@ -5249,6 +5261,8 @@ function renderStock(){
     reg:      (a,b)=> (a.reg||'').localeCompare(b.reg||''),
   };
   // belt and braces: the Sold tab never shows an arbitrary order
+  /* a staff member who had a money sort saved from before falls back to newest */
+  if(!canSeeMoney() && ['margin','costhigh'].includes(stockSort)) stockSort = 'newest';
   const effSort = (stockFilter==='sold' && !['soldlast','soldfirst'].includes(stockSort)) ? 'soldlast' : stockSort;
   list = list.sort(sorters[effSort] || sorters.newest);
 
@@ -5279,17 +5293,18 @@ function renderStock(){
     <select class="btn btn-ghost btn-sm" onchange="stockSort=this.value;render()" title="Sort the list">
       ${[['newest','Newest in stock'],['oldest','Oldest in stock'],['longest','Longest unsold'],
          ['soldlast','Sold most recently'],['soldfirst','Sold earliest'],
-         ['margin','Biggest margin'],['costhigh','Most expensive'],['reg','Registration A–Z']]
+         ...(canSeeMoney()?[['margin','Biggest margin'],['costhigh','Most expensive']]:[]),
+         ['reg','Registration A–Z']]
         .map(([k,l])=>`<option value="${k}" ${effSort===k?'selected':''}>${l}</option>`).join('')}
     </select>
-    <button class="btn btn-ghost btn-sm" onclick="exportStockCSV()">⬇ Export CSV</button>
+    ${canSeeMoney()?`<button class="btn btn-ghost btn-sm" onclick="exportStockCSV()">⬇ Export CSV</button>`:''}
     ${isManager() && fatPhotoList().length?`<button class="btn btn-amber btn-sm" onclick="openFatPhotos()"
       title="Some pictures are being carried on every save">🧹 Speed up (${fatPhotoList().length} oversized photo${fatPhotoList().length===1?'':'s'})</button>`:''}
     ${isManager()?`<button class="btn btn-ghost btn-sm" onclick="openSourcingCheck()">💷 Check a car before buying</button><button class="btn btn-brand btn-sm" onclick="publishToWebsite()">🌐 Publish to website</button><button class="btn btn-ghost btn-sm" onclick="openGapList()">⚠ Incomplete (${gapCount(false)})</button><button class="btn btn-ghost btn-sm" onclick="exportStockForWebsite()">⬇ stock.json</button><span class="small-muted">${DB.websitePublishedAt?`Last published ${fmtDate(DB.websitePublishedAt.slice(0,10))} · ${DB.websitePublishedCount||0} cars`:'Not published yet'}</span>`:''}
   </div>
   <div class="card" style="padding:0;overflow:auto;">
     ${list.length===0? `<div class="empty"><div class="big">No vehicles here</div>Add your first vehicle by registration to get started.</div>` : `
-    <table><thead><tr><th>Reg</th><th>Make / Model</th><th>Funded by</th><th>Status</th><th>Leads</th><th>Issues</th><th>Cost so far</th><th>Asking</th><th>Sold</th><th>Margin</th><th></th></tr></thead><tbody>
+    <table><thead><tr><th>Reg</th><th>Make / Model</th>${canSeeMoney()?`<th>Funded by</th>`:''}<th>Status</th><th>Leads</th><th>Issues</th>${canSeeMoney()?`<th>Cost so far</th>`:''}<th>Asking</th><th>Sold</th>${canSeeMoney()?`<th>Margin</th>`:''}<th></th></tr></thead><tbody>
     ${list.map(v=>{
       const cost = vehicleCostTotal(v);
       const margin = v.sale? vehicleProfit(v) : (Number(v.askingPrice)||0)-cost;
@@ -5300,16 +5315,16 @@ function renderStock(){
           ${(()=>{const a=nextApptForVehicle(v.id);
             return a?`<div style="font-weight:400" class="small-muted">📅 ${apptLabel(a.appointment)} ${apptWhen(a.appointment)}</div>`:'';})()}</td>
         <td>${v.make||''} ${v.model||''}<div class="small-muted">${v.year||''} ${v.color||''}</div></td>
-        <td>${isMuzaribCar(v)?`<span class="tag tag-amber">${escapeHtml(muzaribName(v.muzaribId))}</span>`:'<span class="small-muted">Company</span>'}</td>
+        ${canSeeMoney()?`<td>${isMuzaribCar(v)?`<span class="tag tag-amber">${escapeHtml(muzaribName(v.muzaribId))}</span>`:'<span class="small-muted">Company</span>'}</td>`:''}
         <td><span class="tag ${statusTagClass(v.status)}">${statusLabel(v.status)}</span>${vehicleReservation(v.id)?' <span class="tag tag-purple">Reserved</span>':''}</td>
         <td onclick="event.stopPropagation();leadVehicleFilter='${v.id}';leadView='list';leadFilter='all';App.go('leads')">${(()=>{const a=activeLeadsForVehicle(v.id).length,t=leadsForVehicle(v.id).length;return t?`<span class="tag ${a?'tag-brand':'tag-grey'}" title="${a} active of ${t} total">${a} / ${t}</span>`:(v.status==='sold'?'—':'<span class="small-muted">0</span>');})()}</td>
         <td>${pendingCostCount(v)?`<span class="tag tag-amber" title="Finished work with no cost recorded">£?</span> `:''}${openIss>0?`<span class="tag tag-red">${openIss} open</span>`:'<span class="tag tag-green">Clear</span>'}</td>
-        <td>${fmtMoney(cost)}</td>
+        ${canSeeMoney()?`<td>${fmtMoney(cost)}</td>`:''}
         <td>${v.sale? fmtMoney(v.sale.salePrice) : fmtMoney(v.askingPrice)}</td>
         <td>${v.sale && v.sale.date
                 ? fmtDate(v.sale.date)+`<div class="small-muted">${daysToSell(v)}</div>`
                 : `<span class="small-muted">${v.dateAdded? daysInStock(v)+' in stock':'—'}</span>`}</td>
-        <td style="color:${margin>=0?'var(--green)':'var(--red)'};font-weight:700">${fmtMoney(margin)}</td>
+        ${canSeeMoney()?`<td style="color:${margin>=0?'var(--green)':'var(--red)'};font-weight:700">${fmtMoney(margin)}</td>`:''}
         <td style="white-space:nowrap">
           ${!v.sale?`<button class="btn btn-sm ${v.reserved?'btn-brand':'btn-ghost'}" title="${v.reserved?'Reserved for '+escapeAttr(v.reserved.name):'Reserve this car'}"
             onclick="event.stopPropagation();openReserve('${v.id}')">${v.reserved?'🔖 Reserved':'Reserve'}</button> ${v.reserved?`<button class="btn btn-sm btn-ghost" title="Print the reservation receipt"
@@ -5781,8 +5796,10 @@ async function renderVehicleDetail(){
   const cost = vehicleCostTotal(v);
   const margin = v.sale? vehicleProfit(v) : (Number(v.askingPrice)||0)-cost;
 
-  const tabs = [['overview','Overview'],['photos','Photos & video'+((v.photos||[]).length?` (${(v.photos||[]).length})`:'')],['issues','Issues'+(openIssuesCount(v)?` (${openIssuesCount(v)})`:'')],['checklist','Vehicle check'],['costs','Cost & invoice'],['leads', 'Leads'+(leadsForVehicle(v.id).length?` (${leadsForVehicle(v.id).length})`:'')],['sale', v.sale?'Sale record':'Mark as sold']];
+  const tabs = [['overview','Overview'],['photos','Photos & video'+((v.photos||[]).length?` (${(v.photos||[]).length})`:'')],['issues','Issues'+(openIssuesCount(v)?` (${openIssuesCount(v)})`:'')],['checklist','Vehicle check'],...(canSeeMoney()?[['costs','Cost & invoice']]:[]),['leads', 'Leads'+(leadsForVehicle(v.id).length?` (${leadsForVehicle(v.id).length})`:'')],['sale', v.sale?'Sale record':'Mark as sold']];
   if(isManager()) tabs.push(['history','History']);
+  /* a staff member who was sitting on the costs tab when their access changed */
+  if(activeVehicleTab==='costs' && !canSeeMoney()) activeVehicleTab = 'overview';
 
   let inner = '';
   if(activeVehicleTab==='overview') inner = vehicleOverviewTab(v,cost,margin);
@@ -5820,9 +5837,9 @@ function vehicleOverviewTab(v,cost,margin){
   ${webShowCardHtml(v)}
   <div class="grid kpi-grid">
     <div class="card kpi"><div class="label">Status</div><div class="value small"><span class="tag ${statusTagClass(v.status)}">${statusLabel(v.status)}</span></div></div>
-    <div class="card kpi"><div class="label">Total cost so far</div><div class="value small">${fmtMoney(cost)}</div></div>
+    ${canSeeMoney()?`<div class="card kpi"><div class="label">Total cost so far</div><div class="value small">${fmtMoney(cost)}</div></div>`:''}
     <div class="card kpi"><div class="label">${v.sale?'Sold for':'Asking price'}</div><div class="value small">${fmtMoney(v.sale?v.sale.salePrice:v.askingPrice)}</div></div>
-    <div class="card kpi"><div class="label">${v.sale?'Profit':'Potential margin'}</div><div class="value small" style="color:${margin>=0?'var(--green)':'var(--red)'}">${fmtMoney(margin)}</div></div>
+    ${canSeeMoney()?`<div class="card kpi"><div class="label">${v.sale?'Profit':'Potential margin'}</div><div class="value small" style="color:${margin>=0?'var(--green)':'var(--red)'}">${fmtMoney(margin)}</div></div>`:''}
   </div>
   <div class="card">
     <div class="field-row">
@@ -5849,12 +5866,12 @@ function vehicleOverviewTab(v,cost,margin){
       <div class="field"><label>Engine</label><input value="${v.engine||''}" placeholder="e.g. 1.0L" onchange="updateVehicleField('${v.id}','engine',this.value)"/></div>
       <div class="field"><label>Doors</label><input value="${v.doors||''}" onchange="updateVehicleField('${v.id}','doors',this.value)"/></div>
     </div>
-    <div class="field"><label>Funded by</label>
+    ${canSeeMoney()?`<div class="field"><label>Funded by</label>
       <select onchange="setVehicleOwner('${v.id}',this.value)">
         <option value="company" ${!isMuzaribCar(v)?'selected':''}>Company stock</option>
         ${(DB.muzaribs||[]).map(m=>`<option value="mz:${m.id}" ${v.muzaribId===m.id?'selected':''}>${escapeHtml(m.name)}</option>`).join('')}
-      </select></div>
-    ${isMuzaribCar(v)?(()=>{ const st=carSettlement(v); const m=muzarib(v.muzaribId)||{};
+      </select></div>`:''}
+    ${(canSeeMoney() && isMuzaribCar(v))?(()=>{ const st=carSettlement(v); const m=muzarib(v.muzaribId)||{};
       return `<div class="card" style="background:var(--amber-dim);box-shadow:none;padding:14px;margin-bottom:12px;">
         <div class="flex-between"><strong>Muzaribat — ${escapeHtml(muzaribName(v.muzaribId))}</strong>
           <span class="link" style="cursor:pointer" onclick="openMuzarib('${v.muzaribId}')">Open account →</span></div>
@@ -6664,7 +6681,7 @@ function vehicleSaleTab(v){
         ${(s.motExpiry||v.motExpiry)?`<tr><td>MOT expires</td><td>${fmtDate(s.motExpiry||v.motExpiry)}</td></tr>`:''}
         <tr><td style="font-weight:700">Sold for</td><td style="font-weight:700">${fmtMoney(vehicleSaleValue(v))}</td></tr>
         ${(Number(s.partExValue)||0)?`<tr><td>Money received</td><td>${fmtMoney(vehicleCashReceived(v))}<div class="small-muted">the rest was paid with the part exchange, which is in stock at ${fmtMoney(s.partExValue)}</div></td></tr>`:''}
-        <tr><td style="font-weight:700">Profit</td><td style="font-weight:700;color:${vehicleProfit(v)>=0?'var(--green)':'var(--red)'}">${fmtMoney(vehicleProfit(v))}</td></tr>
+        ${canSeeMoney()?`<tr><td style="font-weight:700">Profit</td><td style="font-weight:700;color:${vehicleProfit(v)>=0?'var(--green)':'var(--red)'}">${fmtMoney(vehicleProfit(v))}</td></tr>`:''}
       </table>
       ${licenceCard(v)}
       <div style="margin-top:14px;display:flex;gap:10px;">
@@ -6677,7 +6694,7 @@ function vehicleSaleTab(v){
       ${(function(){ const px = v.sale.pxVehicleId && DB.vehicles.find(x=>x.id===v.sale.pxVehicleId);
         return px ? `<div class="small-muted" style="margin-top:10px">Part exchange
           <a class="link" onclick="openVehicle('${px.id}')">${escapeHtml(px.reg)}${px.make?' \u00b7 '+escapeHtml([px.make,px.model].filter(Boolean).join(' ')):''}</a>
-          is in company stock at ${fmtMoney((px.costs&&px.costs.purchase)||0)}.</div>` : ''; })()}
+          is in company stock${canSeeMoney()?` at ${fmtMoney((px.costs&&px.costs.purchase)||0)}`:''}.</div>` : ''; })()}
     </div>`;
   }
   const r = v.reserved;
@@ -7111,10 +7128,10 @@ function returnRecordCard(v){
     <h3 style="margin-top:0">Returned to the seller</h3>
     <table>
       <tr><td>Date returned</td><td>${fmtDate(rt.date)}</td></tr>
-      <tr><td>Total it had cost</td><td>${fmtMoney(cost)}</td></tr>
+      ${canSeeMoney()?`<tr><td>Total it had cost</td><td>${fmtMoney(cost)}</td></tr>
       <tr><td>Money back</td><td>${fmtMoney(back)}</td></tr>
       <tr><td style="font-weight:700">${short>0?'Not recovered':'Fully recovered'}</td>
-          <td style="font-weight:700;color:${short>0?'var(--red)':'var(--green)'}">${short>0?fmtMoney(short):'—'}</td></tr>
+          <td style="font-weight:700;color:${short>0?'var(--red)':'var(--green)'}">${short>0?fmtMoney(short):'—'}</td></tr>`:''}
       ${rt.note?`<tr><td>Note</td><td>${escapeHtml(rt.note)}</td></tr>`:''}
     </table>
     <div class="small-muted" style="margin-top:10px">No admin charge and no profit split — a return is not a sale.
@@ -7127,8 +7144,8 @@ function openReturn(vId, kind){
   const cost = vehicleCostTotal(v);
   if(kind === 'customer'){
     openModal(`<h3 style="margin-top:0">${escapeHtml(v.reg)} — customer brought it back</h3>
-      <p class="small-muted">The sale is reversed and the car goes back into stock at
-        ${fmtMoney(cost)}, which is everything it has cost so far. Nothing is paid back
+      <p class="small-muted">The sale is reversed and the car goes back into stock${canSeeMoney()?` at
+        ${fmtMoney(cost)}, which is everything it has cost so far`:''}. Nothing is paid back
         to anyone here — record a refund to the customer as an expense if there was one.</p>
       <div class="field-row">
         <div class="field"><label>Date it came back</label><input id="rt_date" type="date" value="${todayISO()}"/></div>
