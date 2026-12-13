@@ -642,7 +642,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b185</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b186</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -3274,6 +3274,75 @@ function statusLabel(s){
 function statusTagClass(s){
   return {ready:'tag-green', reserved:'tag-brand', repair:'tag-amber', mot:'tag-blue', bodywork:'tag-red', scrap:'tag-grey', sold:'tag-brand'}[s]||'tag-grey';
 }
+/* ---- MOT watch -------------------------------------------------------
+   How long each unsold car has left on its MOT. Staff see this too: it is
+   about getting cars ready for sale, not about what they cost. "Due shortly"
+   is whatever window is picked on the dashboard, and it sticks per device. */
+let motWindow = Number(localStorage.getItem('motWindow') || 30);
+function setMotWindow(d){
+  motWindow = Number(d) || 30;
+  try{ localStorage.setItem('motWindow', String(motWindow)); }catch(e){}
+  render();
+}
+/* daysBetween clamps at zero, so MOT needs its own signed version. */
+function daysUntil(dateStr){
+  if(!dateStr) return null;
+  const d = new Date(dateStr + 'T00:00:00'), t = new Date(todayISO() + 'T00:00:00');
+  if(isNaN(d.getTime())) return null;
+  return Math.round((d - t) / 86400000);
+}
+/* An MOT is not a blocker - a car can be ready to sell and still want one,
+   and the MOT can be done any time. So "needs MOT" is a flag that sits
+   beside the status, never a status of its own. Cars saved under the old
+   'mot' status are read as ready-to-sell with the flag set, so nothing
+   needed converting. */
+function needsMot(v){ return !!(v && (v.needsMot === true || v.status === 'mot')); }
+function vStatus(v){ return (v && v.status === 'mot') ? 'ready' : (v ? v.status : ''); }
+function toggleNeedsMot(id){
+  const v = DB.vehicles.find(x=>x.id===id); if(!v) return;
+  const want = !needsMot(v);
+  v.needsMot = want;
+  if(v.status === 'mot') v.status = 'ready';   /* retire the old status on touch */
+  logChange('stock', want?'Flagged as needing an MOT':'MOT marked as no longer needed',
+            {id:v.id, label:v.reg}, 'needsMot', want?'no':'yes', want?'yes':'no', '');
+  saveDB();
+  if(activeVehicleId===id && currentTab==='stock'){ renderVehicleDetail(); } else { render(); }
+}
+function motState(v){
+  const n = daysUntil(v && v.motExpiry);
+  /* A car someone has flagged by hand is wanted whatever the date says. */
+  if(needsMot(v)) return {
+    key:'booked', tag:'tag-blue', days:n,
+    label: n === null ? 'MOT needed' : (n < 0 ? 'MOT needed · ran out '+fmtDate(v.motExpiry)
+                                              : 'MOT needed · '+n+' day'+(n===1?'':'s')+' left')
+  };
+  if(n === null) return { key:'none', label:'No MOT date recorded', tag:'tag-grey', days:null };
+  if(n < 0){
+    const a = Math.abs(n);
+    return { key:'expired', label:'Expired '+a+' day'+(a===1?'':'s')+' ago', tag:'tag-red', days:n };
+  }
+  if(n === 0) return { key:'expired', label:'Expires today', tag:'tag-red', days:0 };
+  if(n <= motWindow) return { key:'soon', label:n+' day'+(n===1?'':'s')+' left', tag:'tag-amber', days:n };
+  return { key:'ok', label:n+' days left', tag:'tag-green', days:n };
+}
+/* Everything still ours and worth MOT-ing, worst first. Scrap is left out. */
+function motList(){
+  const rank = k => ({booked:0, expired:1, soon:2, none:3})[k];
+  return (DB.vehicles||[])
+    .filter(v => v && !v.sale && v.status !== 'scrap')
+    .map(v => ({ v:v, m:motState(v) }))
+    .filter(x => x.m.key !== 'ok')
+    .sort((a,b) => {
+      if(rank(a.m.key) !== rank(b.m.key)) return rank(a.m.key) - rank(b.m.key);
+      if(a.m.days === null || b.m.days === null) return String(a.v.reg||'').localeCompare(String(b.v.reg||''));
+      return a.m.days - b.m.days;
+    });
+}
+function motCounts(){
+  const l = motList(), c = { booked:0, expired:0, soon:0, none:0 };
+  l.forEach(x => c[x.m.key]++);
+  return c;
+}
 function weekKey(dateStr){
   const d = new Date(dateStr);
   const onejan = new Date(d.getFullYear(),0,1);
@@ -4330,6 +4399,35 @@ function renderDashboard(){
       </div>`).join('')}
   </div>
 
+  ${(()=>{ const l = motList(), c = motCounts();
+    const bits = [];
+    if(c.booked)  bits.push(c.booked+' booked in');
+    if(c.expired) bits.push(c.expired+' expired');
+    if(c.soon)    bits.push(c.soon+' due within '+motWindow+' days');
+    if(c.none)    bits.push(c.none+' with no date');
+    return `
+  <div class="section-title"><h2>MOT watch</h2>
+    <span class="small-muted">Due shortly means
+      <select onchange="setMotWindow(this.value)" style="padding:2px 4px;font-size:inherit;">
+        ${[14,30,60,90].map(d=>`<option value="${d}" ${motWindow===d?'selected':''}>${d} days</option>`).join('')}
+      </select></span>
+  </div>
+  <div class="card" style="margin-bottom:20px;">
+    ${l.length===0 ? `<div class="empty">Every car in stock has an MOT with more than ${motWindow} days left. 🎉</div>` : `
+    <div class="small-muted" style="margin-bottom:10px;">${bits.join(' · ')}. An MOT does not stop a car being sold.</div>
+    ${l.slice(0,10).map(x=>`
+      <div class="issue-row" style="cursor:pointer" onclick="openVehicle('${x.v.id}')">
+        <div class="issue-main">
+          <div class="t mono">${escapeHtml(x.v.reg||'')} <span class="small-muted">· ${escapeHtml([x.v.make,x.v.model].filter(Boolean).join(' '))}</span></div>
+          <div class="m"><span class="tag ${x.m.tag}">${escapeHtml(x.m.label)}</span>
+            <span class="small-muted">· ${escapeHtml(statusLabel(vStatus(x.v)))}${x.v.motExpiry?' · expires '+fmtDate(x.v.motExpiry):''}</span></div>
+        </div>
+        <button class="btn btn-sm ${needsMot(x.v)?'btn-brand':'btn-ghost'}"
+          onclick="event.stopPropagation();toggleNeedsMot('${x.v.id}')">${needsMot(x.v)?'Done':'Book MOT'}</button>
+      </div>`).join('')}
+    ${l.length>10?`<div class="small-muted" style="padding-top:8px;cursor:pointer" onclick="stockFilter='mot';App.go('stock')">+${l.length-10} more — see them all →</div>`:''}`}
+  </div>`; })()}
+
   <div class="section-title"><h2>This week's task board</h2><span class="small-muted" onclick="App.go('tasks')" style="cursor:pointer">Open board →</span></div>
   <div class="card">
     ${DB.tasks.filter(t=>weekKey(t.date)===weekKey(todayISO())).length===0 ? `<div class="empty">No tasks assigned for this week yet.</div>` : `
@@ -4401,7 +4499,7 @@ function finishIssue(vId, issueId, withCost){
     (iss.description||'') + (note?' — '+note:''));
 
   const stillOpen = (v.issues||[]).some(x=>x.status!=='done');
-  if(!stillOpen && ['repair','bodywork','mot'].includes(v.status)) v.status = 'ready';
+  if(!stillOpen && ['repair','bodywork'].includes(v.status)) v.status = 'ready';
   saveDB(); closeModal();
   if(activeVehicleId===vId && currentTab==='stock'){ renderVehicleDetail(); } else { render(); }
 }
@@ -5244,7 +5342,10 @@ function renderStock(){
   const isCurrent = v => !v.sale && v.status!=='sold' && !vGone(v);
   let list = DB.vehicles.filter(v=>{
     if(stockFilter==='current'){ if(!isCurrent(v)) return false; }
-    else if(stockFilter!=='all' && v.status!==stockFilter) return false;
+    /* MOT is a flag now, so this filter asks the MOT question rather than
+       matching a status - and a car needing one still counts as ready to sell. */
+    else if(stockFilter==='mot'){ if(!isCurrent(v) || !['booked','expired','soon'].includes(motState(v).key)) return false; }
+    else if(stockFilter!=='all' && vStatus(v)!==stockFilter) return false;
     if(stockSearch && !(v.reg+' '+v.make+' '+v.model).toLowerCase().includes(stockSearch.toLowerCase())) return false;
     return true;
   });
@@ -5267,10 +5368,11 @@ function renderStock(){
   list = list.sort(sorters[effSort] || sorters.newest);
 
   const counts = {};
-  DB.vehicles.forEach(v=>counts[v.status]=(counts[v.status]||0)+1);
+  DB.vehicles.forEach(v=>{ const s=vStatus(v); counts[s]=(counts[s]||0)+1; });
+  counts.mot = DB.vehicles.filter(v=>isCurrent(v) && ['booked','expired','soon'].includes(motState(v).key)).length;
   const currentCount = DB.vehicles.filter(isCurrent).length;
   const filters = [['current','In stock'],['ready','Ready to sell'],['reserved','Reserved'],['repair','Needs repair'],
-                   ['mot','Needs MOT'],['bodywork','Needs bodywork'],['scrap','Scrap'],
+                   ['mot','MOT due'],['bodywork','Needs bodywork'],['scrap','Scrap'],
                    ['sold','Sold'],['all','Everything ever']];
 
   return `
@@ -5316,7 +5418,9 @@ function renderStock(){
             return a?`<div style="font-weight:400" class="small-muted">📅 ${apptLabel(a.appointment)} ${apptWhen(a.appointment)}</div>`:'';})()}</td>
         <td>${v.make||''} ${v.model||''}<div class="small-muted">${v.year||''} ${v.color||''}</div></td>
         ${canSeeMoney()?`<td>${isMuzaribCar(v)?`<span class="tag tag-amber">${escapeHtml(muzaribName(v.muzaribId))}</span>`:'<span class="small-muted">Company</span>'}</td>`:''}
-        <td><span class="tag ${statusTagClass(v.status)}">${statusLabel(v.status)}</span>${vehicleReservation(v.id)?' <span class="tag tag-purple">Reserved</span>':''}</td>
+        <td><span class="tag ${statusTagClass(vStatus(v))}">${statusLabel(vStatus(v))}</span>${vehicleReservation(v.id)?' <span class="tag tag-purple">Reserved</span>':''}${
+          (function(){ const m=motState(v); return (!v.sale && ['booked','expired','soon'].includes(m.key))
+            ? ` <span class="tag ${m.tag}" title="${escapeHtml(m.label)}">MOT</span>` : ''; })()}</td>
         <td onclick="event.stopPropagation();leadVehicleFilter='${v.id}';leadView='list';leadFilter='all';App.go('leads')">${(()=>{const a=activeLeadsForVehicle(v.id).length,t=leadsForVehicle(v.id).length;return t?`<span class="tag ${a?'tag-brand':'tag-grey'}" title="${a} active of ${t} total">${a} / ${t}</span>`:(v.status==='sold'?'—':'<span class="small-muted">0</span>');})()}</td>
         <td>${pendingCostCount(v)?`<span class="tag tag-amber" title="Finished work with no cost recorded">£?</span> `:''}${openIss>0?`<span class="tag tag-red">${openIss} open</span>`:'<span class="tag tag-green">Clear</span>'}</td>
         ${canSeeMoney()?`<td>${fmtMoney(cost)}</td>`:''}
@@ -5816,8 +5920,12 @@ async function renderVehicleDetail(){
       <div><h1 class="mono">${v.reg}</h1><div class="date">${v.make||''} ${v.model||''} ${v.year||''} · added ${fmtDate(v.dateAdded)}</div></div>
       <div>
         <select onchange="changeVehicleStatus('${v.id}',this.value)" style="margin-right:8px;">
-          ${['repair','mot','bodywork','ready','scrap','sold'].map(s=>`<option value="${s}" ${v.status===s?'selected':''}>${statusLabel(s)}</option>`).join('')}
+          ${['repair','bodywork','ready','scrap','sold'].map(s=>`<option value="${s}" ${vStatus(v)===s?'selected':''}>${statusLabel(s)}</option>`).join('')}
         </select>
+        <button class="btn btn-sm ${needsMot(v)?'btn-brand':'btn-ghost'}" style="margin-right:8px;"
+          onclick="toggleNeedsMot('${v.id}')"
+          title="An MOT does not stop the car being sold — this just keeps it on the MOT list">${
+          needsMot(v)?'🔧 MOT needed':'MOT needed?'}</button>
         <button class="btn btn-ghost" onclick="fmVehicleRecord('${v.id}')" title="The wallet sheet, filled in from this record">Print record sheet</button>
         <button class="btn btn-ghost" onclick="App.go('stock')">← Back to stock</button>
       </div>
@@ -5836,7 +5944,8 @@ function vehicleOverviewTab(v,cost,margin){
   return `
   ${webShowCardHtml(v)}
   <div class="grid kpi-grid">
-    <div class="card kpi"><div class="label">Status</div><div class="value small"><span class="tag ${statusTagClass(v.status)}">${statusLabel(v.status)}</span></div></div>
+    <div class="card kpi"><div class="label">Status</div><div class="value small"><span class="tag ${statusTagClass(vStatus(v))}">${statusLabel(vStatus(v))}</span>${
+      needsMot(v)?' <span class="tag tag-blue">MOT needed</span>':''}</div></div>
     ${canSeeMoney()?`<div class="card kpi"><div class="label">Total cost so far</div><div class="value small">${fmtMoney(cost)}</div></div>`:''}
     <div class="card kpi"><div class="label">${v.sale?'Sold for':'Asking price'}</div><div class="value small">${fmtMoney(v.sale?v.sale.salePrice:v.askingPrice)}</div></div>
     ${canSeeMoney()?`<div class="card kpi"><div class="label">${v.sale?'Profit':'Potential margin'}</div><div class="value small" style="color:${margin>=0?'var(--green)':'var(--red)'}">${fmtMoney(margin)}</div></div>`:''}
