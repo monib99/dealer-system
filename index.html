@@ -642,7 +642,7 @@
         <div id="userEmailLabel" style="color:#EDEFEE;font-weight:600;margin-bottom:6px;"></div>
         <div id="syncStatus" style="color:#9AA0A6;">Connecting…</div>
         <div style="margin-top:6px;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="pollForUpdates(true)">Refresh now</div>
-        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-13 b188</span></div>
+        <div style="margin-top:6px;color:#7E858C;font-size:11px;letter-spacing:.03em;">Build <span id="buildStamp">2026-12-14 b189</span></div>
         <div id="notifyToggle" style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="toggleNotifications()">🔕 Turn on reminders</div>
         <div id="storageTestLink" style="margin-top:10px;cursor:pointer;color:#C7CCD1;text-decoration:underline;display:none;" onclick="testPhotoStorage()">Test photo storage</div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid #ffffff17;cursor:pointer;color:#C7CCD1;text-decoration:underline;" onclick="doLogout()">Sign out</div>
@@ -839,6 +839,7 @@ async function loadDB(){
   try{ repairMissingCustomerDates(); }catch(e){}
   render();
   subscribeToChanges();
+  startUpdatePolling();
 }
 
 function showLoadFailure(detail){
@@ -1166,17 +1167,44 @@ function setSyncStatus(text){
 /* Realtime: Supabase pushes changes to every connected device the instant
    a teammate saves, so updates appear live without polling or reloading. */
 let realtimeChannel = null;
+/* ---- Staying up to date ----------------------------------------------
+   Supabase strips every field larger than 64 bytes from a realtime payload
+   once the row passes its 1 MB limit, and both workspaces are well past
+   that. So `data` never arrives, and the handler below used to bail out on
+   the missing field before it had even read the revision - which is why
+   live updates quietly stopped working as the data grew. The id and the
+   revision are small enough to survive, so the event is still a dependable
+   signal that SOMETHING changed. Take it as a nudge and read the row
+   properly. A timer does the same every 20 seconds, so a dropped socket
+   costs at most that long rather than leaving the screen stale until
+   someone thinks to refresh. */
+const UPDATE_POLL_MS = 20000;
+let updatePollTimer = null;
+async function checkForUpdates(){
+  /* Unsaved work comes first - saveDB's revision guard merges that case. */
+  if(!dbLoaded || unsavedSince || document.hidden) return;
+  try{
+    /* A few bytes, not the whole 1.4 MB workspace. */
+    const {data, error} = await sb.from('app_data')
+      .select('rev').eq('id', APP_DATA_ROW_ID).single();
+    if(error || !data) return;
+    if((Number(data.rev) || 0) !== dbRev) await pollForUpdates(false);
+  }catch(e){ /* offline - the next tick tries again */ }
+}
+function startUpdatePolling(){
+  clearInterval(updatePollTimer);
+  updatePollTimer = setInterval(checkForUpdates, UPDATE_POLL_MS);
+}
 function subscribeToChanges(){
   if(realtimeChannel) sb.removeChannel(realtimeChannel);
   realtimeChannel = sb.channel('app_data_changes')
     .on('postgres_changes', {event:'UPDATE', schema:'public', table:'app_data', filter:`id=eq.${APP_DATA_ROW_ID}`}, payload=>{
-      const incoming = payload.new && payload.new.data;
-      if(!incoming) return;
-      if(payload.new.rev != null) dbRev = Number(payload.new.rev) || 0;
-      const json = JSON.stringify(incoming);
-      if(json === lastSavedJson) return; // our own change echoing back
-      if(justSavedLocally){ justSavedLocally = false; lastSavedJson = json; return; }
-      applyRemoteUpdate(incoming, json);
+      /* Never trust payload.new.data - past 1 MB it is not sent at all.
+         The revision is, and that is all this needs: if it is the one we
+         already hold, this is our own save echoing back. */
+      const rev = payload.new && payload.new.rev;
+      if(rev != null && (Number(rev) || 0) === dbRev){ justSavedLocally = false; return; }
+      checkForUpdates();
     })
     .subscribe(status=>{
       if(status==='SUBSCRIBED') setSyncStatus('Live — connected');
